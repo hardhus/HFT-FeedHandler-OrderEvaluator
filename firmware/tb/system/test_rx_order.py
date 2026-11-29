@@ -30,7 +30,7 @@ import cocotb
 import pytest
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 from cocotb.utils import get_sim_time
-from common.clocks import PROFILES
+from common.clocks import MATRIX, PROFILES
 from common.csr_env import (
     COMMANDS,
     LOCATE_ALLOW,
@@ -1196,6 +1196,17 @@ def directed_tests() -> list[str]:
      ("tc_order_random", 0, "net2host"), ("tc_order_random", 1, "jitter")],
 )  # fmt: skip
 def test_rx_order(group, jit, ratio):
+    run_group(group, jit, ratio)
+
+
+# The clock-ratio matrix (audit/16 S3, marker stress: `just stress`): the host clocks the daily entries do not run.
+@pytest.mark.stress
+@pytest.mark.parametrize("group, jit, ratio", [(g, 0, r) for r in MATRIX for g in ("directed", *RANDOM_TESTS)])
+def test_rx_order_stress(group, jit, ratio):
+    run_group(group, jit, ratio)
+
+
+def run_group(group: str, jit: int, ratio: str) -> None:
     assert ratio in PROFILES
     run_cocotb(
         toplevel="HFT_Core",

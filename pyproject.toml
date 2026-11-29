@@ -28,7 +28,8 @@ pythonpath = ["firmware/tb"]
 python_files = ["test_*.py"]
 # Real-data tests (marker `real`) need the network: only `-m real` (just itch-real) selects them.
 # Long tests (marker `long`) run in `just test-long` and `just ci`, not in the daily `just test`.
-addopts = "-ra --junitxml=build/test-results.xml -m 'not real and not long'"
+# The clock-ratio matrix (marker `stress`) runs in `just stress` only (the manual stress workflow).
+addopts = "-ra --junitxml=build/test-results.xml -m 'not real and not long and not stress'"
 
 [tool.ruff]
 line-length = 120

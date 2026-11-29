@@ -17,7 +17,12 @@ PROFILES: dict[str, tuple[int, int, int]] = {
     "net2host": (6400, 4000, 0),  # 156.25 MHz -> 250 MHz
     "host2net": (4000, 6400, 0),  # 250 MHz -> 156.25 MHz
     "jitter": (6400, 4000, 20),  # both clocks drift +/-20 % per half period
+    # The rest of the host clocks of audit/04 scenario 9 (net 156.25 MHz): the system tests run them in `just stress`.
+    "h125": (6400, 8000, 0),  # 156.25 MHz -> 125 MHz
+    "h300": (6400, 3334, 0),  # 156.25 MHz -> 299.94 MHz: cocotb's Clock needs an even period; the ratio is not whole
 }
+# Profiles the system tests run only in the clock-ratio matrix (marker stress); "same" puts both edges together.
+MATRIX = ("h125", "same", "h300")
 
 
 def profile(name: str | None = None) -> tuple[int, int, int]:

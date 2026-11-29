@@ -62,7 +62,7 @@ from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 from cocotb.utils import get_sim_time
 from common import line_rate
 from common.axi_ram import Ram, write_bus
-from common.clocks import PROFILES, profile, start_clock
+from common.clocks import MATRIX, PROFILES, profile, start_clock
 from common.coverage import Coverage
 from common.csr_env import (
     COUNTERS,
@@ -2179,6 +2179,23 @@ def group_tests(group: str) -> list[str] | str:
      ("line_rate", 0, "net2host"), ("line_rate", 0, "host2net"), ("line_rate", 1, "jitter")],
 )  # fmt: skip
 def test_rx_csr(group, jit, ratio):
+    run_group(group, jit, ratio, "short")
+
+
+# The clock-ratio matrix (audit/16 S3, marker stress: `just stress`, not `just test`): net 156.25 MHz with the host
+# clocks of audit/04 scenario 9 the daily entries do not run (125 MHz, 156.25 MHz with both edges together, 300 MHz),
+# and the line-rate tests at full length (STRESS=full) in every profile.
+@pytest.mark.stress
+@pytest.mark.parametrize(
+    "group, jit, ratio",
+    [*((g, 0, r) for r in MATRIX for g in ("directed", *LONG_TESTS, "line_rate")),
+     ("line_rate", 0, "net2host"), ("line_rate", 0, "host2net"), ("line_rate", 1, "jitter")],
+)  # fmt: skip
+def test_rx_csr_stress(group, jit, ratio):
+    run_group(group, jit, ratio, "full")
+
+
+def run_group(group: str, jit: int, ratio: str, stress: str) -> None:
     assert ratio in PROFILES
     run_cocotb(
         toplevel="HFT_Core",
@@ -2186,7 +2203,7 @@ def test_rx_csr(group, jit, ratio):
         test_module="test_rx_csr",
         defines={"HFT_SIM_CDC_JITTER": 1} if jit else {},
         testcase=group_tests(group),
-        extra_env={"GROUP": group, "JITTER": jit, "RATIO": ratio},
+        extra_env={"GROUP": group, "JITTER": jit, "RATIO": ratio, "STRESS": stress},
     )
 
 

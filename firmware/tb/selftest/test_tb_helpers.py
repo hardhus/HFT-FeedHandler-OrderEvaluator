@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from common import line_rate
-from common.clocks import PROFILES, profile
+from common.clocks import MATRIX, PROFILES, profile
 from common.coverage import REPORT, Coverage
 from common.filelist import read_filelist
 from common.junit import tidy_junit
@@ -71,6 +71,17 @@ def test_clock_profiles(monkeypatch):
     monkeypatch.setenv("RATIO", "net2host")
     assert profile() == PROFILES["net2host"]
     assert profile("same")[0] == profile("same")[1]
+
+
+def test_clock_matrix():
+    """audit/16 S3: cocotb's Clock (start_clock without jitter) raises on an odd period in ps; every matrix profile is
+    net 156.25 MHz and unjittered."""
+    for name, (a, b, _) in PROFILES.items():
+        assert a % 2 == 0 and b % 2 == 0, name
+    assert set(MATRIX) <= set(PROFILES)
+    for name in MATRIX:
+        assert PROFILES[name][0] == 6400 and PROFILES[name][2] == 0, name
+    assert {PROFILES[n][1] for n in (*MATRIX, "net2host")} == {8000, 6400, 4000, 3334}  # audit/04 scenario 9
 
 
 def test_tidy_junit(tmp_path):

@@ -1,0 +1,64 @@
+# The clock-ratio matrix (audit/16 S3): the system tests at host 125, 156.25 (both edges together) and 300 MHz,
+# and the line-rate tests at full length in every clock profile. Manual runs only, once per phase:
+# Actions > stress > Run workflow.
+#
+# A workflow of its own, so a long run neither cancels nor is cancelled by the push runs of ci.yml
+# (its own concurrency group, never cancelled in progress).
+name: stress
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: stress-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  stress:
+    name: stress (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache pinned tools
+        uses: actions/cache@v6
+        with:
+          path: .tools
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools.env') }}
+
+      - name: Cache uv
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock', '.python-version') }}
+
+      - name: Bootstrap
+        run: ./scripts/bootstrap.sh
+
+      - name: just stress
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          just stress
+
+      - name: Latency report
+        if: always()
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          just latency
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: stress-${{ matrix.os }}
+          path: |
+            build/stress-results.xml
+            build/latency_report.json
+            build/latency_report.md
+            build/sim/*/run_*/results.xml
+          if-no-files-found: ignore

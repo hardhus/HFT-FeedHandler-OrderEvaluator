@@ -121,6 +121,13 @@ test *ARGS:
 test-long *ARGS:
     uv run pytest -n auto --dist loadgroup -m long --junitxml=build/long-results.xml "$@"
 
+# The clock-ratio matrix (audit/16 S3, marker stress): the system tests at host 125, 156.25 (same) and 300 MHz,
+# and the line-rate tests at full length in every profile. Not in `just ci`: once per phase, or the stress workflow.
+[positional-arguments]
+[unix]
+stress *ARGS:
+    uv run pytest -n auto --dist loadgroup -m stress --junitxml=build/stress-results.xml "$@"
+
 # Run tests matching NAME (pytest -k)
 [unix]
 test-one NAME *ARGS:
@@ -233,6 +240,11 @@ test *ARGS:
 [windows]
 test-long *ARGS:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just test-long {{ ARGS }}"
+
+# The clock-ratio matrix in WSL
+[windows]
+stress *ARGS:
+    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just stress {{ ARGS }}"
 
 # Run tests matching NAME in WSL
 [windows]
