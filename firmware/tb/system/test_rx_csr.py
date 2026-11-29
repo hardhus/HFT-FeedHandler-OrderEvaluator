@@ -79,6 +79,7 @@ from common.csr_env import (
     read_feed_cfg,
 )
 from common.itch_real import Retired, fetch, load, packets, tally_text
+from common.places import PLACE_BINS, msg_place, place_bin, place_sweep
 from common.runner import run_cocotb
 from model import mold
 from model.csr import OKAY
@@ -265,6 +266,7 @@ class System:
         self.dut, self.w, self.root, self.mold = CoreTaps(dut), w, dut.u_wrap, dut.u_mold
         self.keep = True  # keep every outcome in the lists below (off: only the tally, for long runs)
         self.itch_tally: Counter[Result] = Counter()  # ITCH results checked
+        self.places: Counter[tuple[ItchClass, str, int]] = Counter()  # accepted packets' messages: msg_place()
         self.queue: deque[Sent] = deque()  # sent, outcome not seen yet
         self.stat_q: deque[Sent] = deque()
         self.pay_q: deque[Sent] = deque()
@@ -502,6 +504,8 @@ class System:
             f"{name}: seq {seq}: m_msg_ctx {ctx:#x}"
         )
         ev, res = itch_expect(data, p.itch, self.bm)  # the lookup in this cycle: before its write
+        if p.want.status in ACCEPTED:
+            self.places[(res.cls, *msg_place(p.sent.want.payload, seq))] += 1
         self.itch_q.append((self.cycle, ev, res, seq, p.ts, name, p.epoch))
         if ev is not None:
             p.out.append((seq, ev))
@@ -1385,6 +1389,7 @@ ITCH_BINS = [
     *(f"itch_{c.name}_{o.name}" for c in ItchClass for o in Outcome),
     "sym_write_in_traffic", "sym_read", "itch_cfg_commit", "resync", "snapshot_while_traffic", "identities",
     "feed_identity_checked", "ring_wrap", "ring_drop", "ring_overflow_flag", "ring_recovered",
+    *PLACE_BINS,  # message class x position in the packet x lane (audit/04 §4)
 ]  # fmt: skip
 N_RING_RANDOM_LOG2 = 6  # entries of the ring in tc_itch_random, log2: small, so it wraps many times
 N_ITCH = 2000  # frames of tc_itch_random (audit/12 §2.10); do not lower
@@ -1512,6 +1517,13 @@ async def tc_itch_random(dut):
             await sysm.send(feed_frame(mold.pack(SESSION, e, msgs), 0), gap=2)
             e += len(msgs)
         await host.drain()
+    # Every class in every place (PLACE_BINS), seed-free; all classes masked, so no ring entry and no ring bin moves.
+    e = sysm.state.expected
+    await configure_feed(w, feed((0x00, 0x00), resync_seq=e), resync=True)
+    for msgs in place_sweep(rng, stream):
+        await sysm.send(feed_frame(mold.pack(SESSION, e, msgs), 0), gap=rng.choice([0, 2]))
+        e += len(msgs)
+    await sysm.finish()
     await w.feed.wait_idle()
     w.feed.check_done()
     await snapshot()
@@ -1527,6 +1539,9 @@ async def tc_itch_random(dut):
         cov.hit("ring_recovered")
     for _, res in sysm.itch_results:
         cov.hit(f"itch_{res.cls.name}_{res.outcome.name}")
+    for (cls, pos, lane), n in sysm.places.items():
+        for _ in range(n):
+            cov.hit(place_bin(cls, pos, lane))
     if snapshots["n"] >= N_ITCH_SNAPSHOTS:
         cov.hit("identities")
     if identity.checked >= N_IDENTITY:

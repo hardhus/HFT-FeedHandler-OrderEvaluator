@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from common.coverage import REPORT as RUN_FILE
+from common.places import PLACE_BINS
 
 REPORT = "coverage_report"
 
@@ -44,10 +45,10 @@ RING_STATES = [f"{s}_phase{p}" for s in ("empty", "half", "full", "wrap") for p 
 
 # audit/04 §4: each cross -> (group, bins). A cross in PENDING has no bins yet (audit/16 S4 adds them).
 CROSSES: dict[str, list[tuple[str, list[str]]]] = {
+    "message class x alignment x position in packet": [("rx_csr.tc_itch_random", PLACE_BINS)],
     "ring state x phase": [("event_ring_writer_512", RING_STATES), ("event_ring_writer_64", RING_STATES)],
 }
 PENDING = (
-    "message type x alignment x position in packet",
     "drop reason x back-to-back packets",
     "backpressure pattern x transaction type",
     "rule field limits x risk checks",

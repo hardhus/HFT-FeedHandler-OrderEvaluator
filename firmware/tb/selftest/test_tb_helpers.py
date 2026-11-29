@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from common import coverage_report, line_rate
+from common import coverage_report, line_rate, places
 from common.clocks import MATRIX, PROFILES, profile
 from common.coverage import REPORT, Coverage
 from common.filelist import read_filelist
@@ -27,6 +27,8 @@ from common.runner import (
     sources_for,
 )
 from common.scoreboard import Scoreboard
+from model import mold
+from model.itch import Bitmap, ItchConfig, classify, itch_stream
 
 
 def test_scoreboard_in_order():
@@ -162,9 +164,10 @@ def write_run(build: Path, name: str, groups: dict[str, dict[str, int]], age: in
 
 
 def full_runs(build: Path) -> None:
-    """Every expected group with every bin hit (the ring groups with their cross bins)."""
+    """Every expected group with every bin hit (a group a cross maps to: with the cross's bins)."""
     for g in coverage_report.EXPECTED:
-        bins = coverage_report.RING_STATES if g.startswith("event_ring_writer") else ["a", "b"]
+        bins = [b for parts in coverage_report.CROSSES.values() for g2, want in parts if g2 == g for b in want]
+        bins = bins or ["a", "b"]
         write_run(build, g, {g: dict.fromkeys(bins, 1)})
 
 
@@ -446,3 +449,29 @@ def test_double_encoded_text_is_found():
     assert mojibake_lines(once.encode("utf-8").decode("cp1254")) == [1]
     assert mojibake_lines("é".encode("utf-8").decode("cp1252")) == [1]
     assert mojibake_lines("İki aşamalı, YENİ, çğüşö\n") == []
+
+
+def test_place_sweep():
+    """audit/16 S4: place_sweep() alone fills every bin of class x position x lane, for any seed; 108 bins (the
+    first message's lane is fixed, so only mid and last cross with the lane)."""
+    assert len(places.PLACE_BINS) == 6 * 2 + 6 * 2 * 8 == len(set(places.PLACE_BINS))
+    for seed in range(5):
+        rng = random.Random(seed)
+        bitmap = Bitmap()
+        bitmap.set(1)  # the generator needs subscribed and unsubscribed locates
+        stream = itch_stream(rng, ItchConfig(0x3F, 0x3F), bitmap)
+        seen = set()
+        for msgs in places.place_sweep(rng, stream):
+            payload = mold.pack(b"SESSION123", 1000, msgs)
+            for k, m in enumerate(msgs):
+                seen.add(places.place_bin(classify(m[0], len(m)), *places.msg_place(payload, 1000 + k)))
+        assert seen == set(places.PLACE_BINS), set(places.PLACE_BINS) - seen
+
+
+def test_msg_place():
+    """Position from the header's count, lane of the first byte; the first message is in lane 6."""
+    msgs = [b"\x00" * 6, b"\x00" * 9, b"\x00" * 6]
+    payload = mold.pack(b"SESSION123", (1 << 64) - 1, msgs)  # the seq wraps inside the packet
+    got = [places.msg_place(payload, (2**64 - 1 + k) % 2**64) for k in range(3)]
+    assert got == [("first", 22 % 8), ("mid", 30 % 8), ("last", 41 % 8)]  # first bytes at 22, 30, 41
+    assert places.msg_place(mold.pack(b"SESSION123", 5, msgs[:1]), 5) == ("only", 6)
