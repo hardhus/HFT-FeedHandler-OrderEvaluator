@@ -19,6 +19,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from model.mold import ACCEPTED, MoldStatus
+from model.net import RxReason
+
 from common.coverage import REPORT as RUN_FILE
 from common.places import PLACE_BINS
 
@@ -41,15 +44,24 @@ EXPECTED = (
     "strategy_engine",
 )
 
+# Drop reason x back-to-back: each rejected frame (eth_ip_udp_rx) and each dropping MoldUDP64 status with an accepted
+# frame or OK packet right before and right after it at IPG 0, so a drop leaves no state behind and takes none over.
+B2B_REASON_BINS = [f"b2b_{a}_{b}" for r in RxReason if r != RxReason.OK for a, b in (("acc", r.name), (r.name, "acc"))]
+MOLD_DROPS = [s for s in MoldStatus if s not in ACCEPTED]
+B2B_STATUS_BINS = [f"b2b_{a}_{b}" for s in MOLD_DROPS for a, b in (("OK", s.name), (s.name, "OK"))]
+
 RING_STATES = [f"{s}_phase{p}" for s in ("empty", "half", "full", "wrap") for p in (0, 1)]
 
 # audit/04 §4: each cross -> (group, bins). A cross in PENDING has no bins yet (audit/16 S4 adds them).
 CROSSES: dict[str, list[tuple[str, list[str]]]] = {
     "message class x alignment x position in packet": [("rx_csr.tc_itch_random", PLACE_BINS)],
+    "drop reason x back-to-back packets": [
+        ("eth_ip_udp_rx.tc_random_golden", B2B_REASON_BINS),
+        ("moldudp64_rx.tc_random_golden", B2B_STATUS_BINS),
+    ],
     "ring state x phase": [("event_ring_writer_512", RING_STATES), ("event_ring_writer_64", RING_STATES)],
 }
 PENDING = (
-    "drop reason x back-to-back packets",
     "backpressure pattern x transaction type",
     "rule field limits x risk checks",
 )

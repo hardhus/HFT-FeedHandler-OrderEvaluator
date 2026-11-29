@@ -32,6 +32,7 @@ import pytest
 from cocotb.triggers import ReadOnly, RisingEdge
 from common.clocks import start_clock
 from common.coverage import Coverage
+from common.coverage_report import B2B_STATUS_BINS, MOLD_DROPS
 from common.runner import run_cocotb
 from model.mold import (
     HDR_LEN,
@@ -1098,7 +1099,7 @@ def coverage_bins(cfgs: tuple[FeedConfig, ...]) -> list[str]:
         *(f"status_{s.name}" for s in MoldStatus),
         "gap", "no_gap", "dup_partial", "oversize", "synced_now",
         *(f"start_lane_{k}" for k in range(8)), *(f"end_lane_{k}" for k in range(8)), "length_split",
-        "ipg0", "tvalid_gap",
+        "ipg0", "tvalid_gap", *B2B_STATUS_BINS,  # audit/04 §4 drop reason x back-to-back
         "resync_between", "resync_first_beat", "resync_in_packet", "resync_after_tlast",
         *(f"cat_{c}" for c in cats),
     ]  # fmt: skip
@@ -1117,9 +1118,11 @@ async def tc_random_golden(dut):
     m = await start(dut)
     cov = Coverage("moldudp64_rx.tc_random_golden", coverage_bins((cfg_a, CFG_B)))
     n_msgs = 0
+    prev: S | None = None
     for half, cfg in enumerate((cfg_a, CFG_B)):
         if half:
             await m.resync(learn=True)
+            prev = None  # a resync in between: the next packet is not back to back with the last
         m.set_cfg(**{k: getattr(cfg, k) for k in ("session_check", "session", "filter_mask")})
         for i, t in enumerate(random_feed(rng, N_RANDOM // 2, cfg)):
             ipg = 0 if rng.random() < 0.5 else rng.randint(1, 4)
@@ -1159,6 +1162,10 @@ async def tc_random_golden(dut):
                 cov.hit("synced_now")
             if ipg == 0:
                 cov.hit("ipg0")
+                pair = (prev, w.status)
+                if S.OK in pair and any(x in MOLD_DROPS for x in pair):
+                    cov.hit(f"b2b_{pair[0].name}_{pair[1].name}")
+            prev = w.status
             if gaps:
                 cov.hit("tvalid_gap")
     await m.finish()

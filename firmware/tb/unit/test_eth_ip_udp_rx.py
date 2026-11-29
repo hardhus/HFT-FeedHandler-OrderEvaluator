@@ -25,6 +25,7 @@ from cocotb.triggers import ReadOnly, RisingEdge
 from cocotbext.axi import AxiStreamBus, AxiStreamFrame, AxiStreamSource
 from common.clocks import start_clock
 from common.coverage import Coverage
+from common.coverage_report import B2B_REASON_BINS
 from common.runner import run_cocotb
 from model.net import (
     RxConfig,
@@ -661,6 +662,7 @@ def coverage_bins() -> list[str]:
         "mac_bcast",
         *(f"filter_idx_{i}" for i in range(N_FILTERS)),
         *(f"b2b_{prev}_{cur}" for prev in ("acc", "rej") for cur in ("acc", "rej")),
+        *B2B_REASON_BINS,  # audit/04 §4 drop reason x back-to-back
         "gap_header",
         "gap_payload",
         "tuser_noise_ok",
@@ -678,7 +680,7 @@ async def tc_random_golden(dut):
     cfg_b = replace(cfg_b, filters=tuple((ip, p, i != 6) for i, (ip, p, _) in enumerate(cfg_b.filters)))
     rx = await start(dut, cfg_a)
     cov = Coverage("eth_ip_udp_rx.tc_random_golden", coverage_bins())
-    prev_ok: bool | None = None
+    prev: RxReason | None = None
     for cfg in (cfg_a, cfg_b):
         for i, t in enumerate(random_traffic(rng, N_RANDOM // 2, cfg)):
             ipg = 0 if rng.random() < 0.5 else rng.randint(1, 4)
@@ -708,9 +710,12 @@ async def tc_random_golden(dut):
                     cov.hit("gap_payload")
                 if noise and nbeats > 1:
                     cov.hit("tuser_noise_ok")
-            if ipg == 0 and prev_ok is not None:
+            if ipg == 0 and prev is not None:
+                prev_ok = prev == RxReason.OK
                 cov.hit(f"b2b_{'acc' if prev_ok else 'rej'}_{'acc' if ok else 'rej'}")
-            prev_ok = ok
+                if prev_ok != ok:
+                    cov.hit(f"b2b_{'acc' if prev_ok else prev.name}_{'acc' if ok else f.want.reason.name}")
+            prev = f.want.reason
     await rx.finish()
     cov.check(Path.cwd())  # the run directory
 
