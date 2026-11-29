@@ -154,6 +154,19 @@ itch-real-rtl *ARGS:
 latency:
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/latency.py "$HFT_BUILD_DIR"
 
+# Coverage report (audit/16 S4): merge every run's coverage.json into build/coverage_report.json and .md, map the
+# audit/04 §4 crosses, fail on a missing group or an empty bin. Old run directories stay: only a run after
+# `just coverage-clean` is exact, so `just ci` cleans first and passes --strict (stale files and unknown groups fail).
+[positional-arguments]
+[unix]
+coverage *ARGS:
+    PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/coverage_report.py "$HFT_BUILD_DIR" "$@"
+
+# Delete every run's coverage.json (the builds stay)
+[unix]
+coverage-clean:
+    find "$HFT_BUILD_DIR/sim" -name coverage.json -path '*/run_*/*' -delete 2>/dev/null || true
+
 # Re-run one test with FST tracing; prints the wave file paths.
 [unix]
 waves NAME:
@@ -210,9 +223,9 @@ cosim:
     cmake --build "$out/cmake" -j "$(nproc)"
     ctest --test-dir "$out/cmake" --output-on-failure
 
-# doctor + gen-check + lint + test + cosim + test-long
+# doctor + gen-check + lint + test + cosim + test-long + coverage (the old coverage files deleted first)
 [unix]
-ci: doctor gen-check lint test cosim test-long
+ci: doctor gen-check lint coverage-clean test cosim test-long (coverage "--strict")
 
 # ---------- Windows: forward Linux recipes to WSL ----------
 
@@ -266,6 +279,16 @@ itch-real-rtl *ARGS:
 latency:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just latency"
 
+# The coverage report in WSL
+[windows]
+coverage *ARGS:
+    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just coverage {{ ARGS }}"
+
+# Delete the coverage files in WSL
+[windows]
+coverage-clean:
+    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just coverage-clean"
+
 # Re-run one test with FST tracing in WSL
 [windows]
 waves NAME:
@@ -291,7 +314,7 @@ gen-check:
 cosim:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just cosim"
 
-# doctor + gen-check + lint + test + cosim + test-long in WSL
+# doctor + gen-check + lint + test + cosim + test-long + coverage in WSL
 [windows]
 ci:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just ci"

@@ -2,13 +2,14 @@
 
 import ast
 import json
+import os
 import random
 import re
 import subprocess
 from pathlib import Path
 
 import pytest
-from common import line_rate
+from common import coverage_report, line_rate
 from common.clocks import MATRIX, PROFILES, profile
 from common.coverage import REPORT, Coverage
 from common.filelist import read_filelist
@@ -146,6 +147,80 @@ def test_coverage_report(tmp_path):
         "first": {"bins": {"x": 1}, "empty": []},
         "second": {"bins": {"y": 2, "z": 1}, "empty": []},
     }, "groups sharing a run directory keep separate entries"
+
+
+def write_run(build: Path, name: str, groups: dict[str, dict[str, int]], age: int = 0) -> Path:
+    """A run directory's coverage.json, `age` seconds old."""
+    path = build / "sim" / name / "run_0" / REPORT
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps({g: {"bins": b, "empty": [k for k, n in b.items() if not n]} for g, b in groups.items()})
+    )
+    t = path.stat().st_mtime - age
+    os.utime(path, (t, t))
+    return path
+
+
+def full_runs(build: Path) -> None:
+    """Every expected group with every bin hit (the ring groups with their cross bins)."""
+    for g in coverage_report.EXPECTED:
+        bins = coverage_report.RING_STATES if g.startswith("event_ring_writer") else ["a", "b"]
+        write_run(build, g, {g: dict.fromkeys(bins, 1)})
+
+
+def test_coverage_merge(tmp_path):
+    """All groups, all bins: no failure; runs of one group add up; the crosses and the pending ones are reported."""
+    full_runs(tmp_path)
+    write_run(tmp_path, "risk_check_2", {"risk_check": {"a": 2, "b": 0}})
+    fail, warn = coverage_report.report(tmp_path, strict=True)
+    assert fail == [] and warn == []
+    data = json.loads((tmp_path / "coverage_report.json").read_text())
+    assert data["groups"]["risk_check"] == {"a": 3, "b": 1} and data["files"]["risk_check"] == 2
+    md = (tmp_path / "coverage_report.md").read_text()
+    assert "event_ring_writer_512: 8/8 bins hit" in md and "pending (audit/16 S4)" in md
+
+
+def test_coverage_merge_holes_fail(tmp_path):
+    """A missing group, a bin empty in every run, and a cross bin the group lacks all fail."""
+    full_runs(tmp_path)
+    (tmp_path / "sim" / "strategy_engine" / "run_0" / REPORT).unlink()
+    write_run(tmp_path, "itch_2", {"itch_decoder": {"a": 0, "b": 0}})
+    (tmp_path / "sim" / "itch_decoder" / "run_0" / REPORT).write_text(
+        json.dumps({"itch_decoder": {"bins": {"a": 1, "b": 0}, "empty": ["b"]}})
+    )
+    write_run(tmp_path, "ring_2", {"event_ring_writer_64": dict.fromkeys(coverage_report.RING_STATES[1:], 1)}, age=-5)
+    fail, _ = coverage_report.report(tmp_path)
+    text = "\n".join(fail)
+    assert "group strategy_engine missing" in text
+    assert "group itch_decoder: 1 empty bin(s): ['b']" in text
+    assert "group event_ring_writer_64 has no bin(s) ['empty_phase0']" in text
+
+
+def test_coverage_merge_stale(tmp_path):
+    """A file older than its group's newest with another bin set is left out: it cannot fill a bin the current runs
+    miss. A warning by default, a failure with --strict; a group nobody expects likewise."""
+    full_runs(tmp_path)
+    stale = write_run(tmp_path, "risk_old", {"risk_check": {"a": 1, "b": 1, "gone": 1}}, age=3600)
+    write_run(tmp_path, "extra", {"no_such_group": {"x": 1}})
+    fail, warn = coverage_report.report(tmp_path)
+    assert fail == [] and len(warn) == 2 and str(stale) in warn[1] + warn[0]
+    data = json.loads((tmp_path / "coverage_report.json").read_text())
+    assert data["groups"]["risk_check"] == {"a": 1, "b": 1}
+    fail, _ = coverage_report.report(tmp_path, strict=True)
+    assert len(fail) == 2 and any("stale" in f for f in fail) and any("no_such_group" in f for f in fail)
+
+
+def test_coverage_expected_groups():
+    """EXPECTED names exactly the Coverage groups the tests declare (an added group must be listed, a removed one
+    dropped)."""
+    tb = REPO / "firmware" / "tb"
+    names = set()
+    for f in [*tb.glob("unit/test_*.py"), *tb.glob("system/test_*.py")]:
+        for m in re.finditer(r'Coverage\(\s*f?"([^"]+)"', f.read_text(encoding="utf-8")):
+            names.add(m.group(1))
+    widths = {"event_ring_writer_{b.data_w}": ("event_ring_writer_512", "event_ring_writer_64")}
+    names = {n for k in names for n in widths.get(k, (k,))}
+    assert names == set(coverage_report.EXPECTED)
 
 
 def test_latency_merge(tmp_path):

@@ -55,6 +55,8 @@ jobs:
           path: |
             build/test-results.xml
             build/long-results.xml
+            build/coverage_report.json
+            build/coverage_report.md
             build/sim/*/results.xml
           if-no-files-found: ignore
 
