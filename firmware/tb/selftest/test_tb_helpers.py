@@ -2,11 +2,13 @@
 
 import ast
 import json
+import random
 import re
 import subprocess
 from pathlib import Path
 
 import pytest
+from common import line_rate
 from common.clocks import PROFILES, profile
 from common.coverage import REPORT, Coverage
 from common.filelist import read_filelist
@@ -157,6 +159,45 @@ def test_latency_merge(tmp_path):
 def test_latency_merge_without_rows_fails(tmp_path):
     with pytest.raises(SystemExit, match="no latency files"):
         merge(tmp_path)
+
+
+def test_line_rate_floods():
+    """The two overload floods: full packets of 6-byte (181) and 12-byte (103) messages within the UDP payload."""
+    rng = random.Random(1)
+    for flood, n, size in ((line_rate.flood_unknown, 181, 6), (line_rate.flood_small, 103, 12)):
+        (msgs,) = flood(rng, 1)
+        assert len(msgs) == n and {len(m) for m in msgs} == {size}
+        assert line_rate.payload_of(msgs) <= line_rate.UDP_MAX < line_rate.payload_of(msgs) + size + 2
+    assert all(m[0] not in b"SRHYLVWKJhAFECXDUPQBINO" for m in line_rate.flood_unknown(rng, 1)[0])
+
+
+def test_line_rate_queue_model():
+    """One packet alone: every entry is written before the commit, so the peak is its size. A flood the writer
+    keeps up with stays at one packet; one above the capacity grows without bound."""
+    rng = random.Random(2)
+    one = line_rate.flood_small(rng, 1)
+    assert line_rate.queue_peak(one, 6400, 4000) == 103
+    assert line_rate.queue_peak(line_rate.flood_small(rng, 20), 6400, 4000) == 103  # capacity 0.8 > 0.548
+    slow = [line_rate.queue_peak(line_rate.flood_small(rng, n), 4000, 6400) for n in (20, 40)]  # capacity 0.3125
+    assert line_rate.FIFO_DEPTH < slow[0] < slow[1] - 20 * 103 * (1 - 0.3125 / 0.548) * 0.9, slow
+    assert line_rate.capacity(6400, 3334) > 0.958 > line_rate.capacity(6400, 4000)  # the 6-byte flood's demand
+
+
+def test_line_rate_verdict():
+    depth, allow = line_rate.FIFO_DEPTH, line_rate.ALLOW
+    assert not line_rate.verdict(depth - allow) and line_rate.verdict(depth + allow + 1)
+    for peak in (depth - allow + 1, depth, depth + allow):
+        with pytest.raises(AssertionError, match="no clear expectation"):
+            line_rate.verdict(peak)
+
+
+def test_line_rate_sustained_mix():
+    """Both sizes in every profile's mix, and fewer small ones where the writer is slow."""
+    shares = [line_rate.small_share(line_rate.capacity(6400, h)) for h in (3334, 4000, 6400, 8000)]
+    assert shares == sorted(shares, reverse=True) and 0 < shares[-1] and shares[0] == 0.75
+    packets = line_rate.sustained(random.Random(3), 50, line_rate.capacity(4000, 6400))
+    sizes = {len(m) for msgs in packets for m in msgs}
+    assert 12 in sizes and 50 in sizes and all(line_rate.payload_of(m) <= line_rate.UDP_MAX for m in packets)
 
 
 def test_failure_lines_lists_every_failed_test(tmp_path, monkeypatch):

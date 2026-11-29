@@ -60,6 +60,7 @@ import pytest
 from cocotb.triggers import Event as Signal
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 from cocotb.utils import get_sim_time
+from common import line_rate
 from common.axi_ram import Ram, write_bus
 from common.clocks import PROFILES, profile, start_clock
 from common.coverage import Coverage
@@ -2055,15 +2056,117 @@ async def tc_irq_ring(dut):
     w.feed.check_done()
 
 
+# ---- line rate (audit/04 §3.4 scenario 8, audit/16 S2)
+
+LINE_RING_LOG2 = 12  # a ring the fast consumer never fills: the commit FIFO is the only place to lose data
+N_LINE = {"short": 40, "full": 400}  # packets per phase; the daily run takes the short one, `just stress` the full
+
+
+def line_packets() -> int:
+    return N_LINE[os.environ.get("STRESS", "short")]
+
+
+async def line_rate_phase(dut, w: Wrap, sysm: System, host: RingHost, seq: int, packets: list[list[bytes]],
+                          name: str) -> tuple[int, dict[str, int]]:  # fmt: skip
+    """Send the packets back to back (IPG 0: every frame starts in the edge after the last beat of the one before),
+    read the ring empty and take a snapshot. Returns the next sequence number and what the counters moved by."""
+    before = named(await snapshot_checked(w))
+    await RisingEdge(dut.net_clk)
+    for k, msgs in enumerate(packets):
+        if k:
+            assert get_sim_time() == sysm.free_at, f"{name}: a gap before packet {k}"
+        await sysm.send(feed_frame(mold.pack(SESSION, seq, msgs), 0), name=f"{name} {k}")
+        seq += len(msgs)
+    await host.drain()
+    after = named(await snapshot_checked(w))
+    await host.check_quiet(after)
+    return seq, {n: (after[n] - before[n]) & MASK64 for n in after}
+
+
+def check_line_rate(name: str, d: dict[str, int], packets: list[list[bytes]], drops: bool) -> None:
+    """No loss before the commit FIFO (every frame received, every packet accepted, every message decoded and OUT);
+    at the FIFO, whole packets dropped if and only if the queue model says the FIFO must fill."""
+    n_msgs = sum(len(m) for m in packets)
+    hot = (d["RX_PKTS"], d["MOLD_OK"], d["MOLD_MSGS"], d["ITCH_OUT"])
+    assert hot == (len(packets), len(packets), n_msgs, n_msgs), f"{name}: (frames, packets, messages, OUT) {hot}"
+    ring = (d["RING_COMMIT_ENTRIES"], d["RING_DROP_PKTS"], d["RING_DROP_ENTRIES"])
+    assert ring[0] + ring[2] == n_msgs, f"{name}: (committed, dropped packets, dropped entries) {ring}"
+    if drops:
+        assert ring[1] > 0, f"{name}: the queue model fills the FIFO, yet no packet dropped"
+    else:
+        assert ring[1:] == (0, 0), f"{name}: the queue model keeps the FIFO below its depth, yet {ring[1]} dropped"
+
+
+@cocotb.test(timeout_time=500, timeout_unit="ms")  # a broken DUT must fail, not hang
+async def tc_line_rate_sustained(dut):
+    """Scenario 8, sustained: IPG 0, packets of 1 message up to full, the smallest (12-byte) and the largest valid
+    ITCH 5.0 messages mixed, all OUT; the share of small ones chosen so the commit FIFO's queue model stays clear of
+    its depth at this profile's capacity (asserted before the run). Nothing may drop: every frame, message, event and
+    ring entry is checked against the models as in the other tests, and every counter against them."""
+    net_ps, host_ps, _ = profile()
+    w, sysm, host = await ring_system(dut, LINE_RING_LOG2)
+    sysm.keep = False  # long runs: only the tallies (the checks run on every item)
+    cap = line_rate.capacity(net_ps, host_ps)
+    packets = line_rate.sustained(random.Random(random.getrandbits(32)), line_packets(), cap)
+    peak = line_rate.queue_peak(packets, net_ps, host_ps)
+    assert not line_rate.verdict(peak), f"the sustained mix fills the FIFO (queue peak {peak:.1f})"
+    _, d = await line_rate_phase(dut, w, sysm, host, 1000, packets, "sustained")
+    check_line_rate("sustained", d, packets, drops=False)
+    assert not sysm.ring_orders, "no order entries (no rules, no mailbox)"
+    beats = sum(line_rate.frame_beats(m) for m in packets)
+    dut._log.info(f"sustained: {len(packets)} packets, {sum(map(len, packets))} messages in {beats} beats, "
+                  f"small share {line_rate.small_share(cap):.2f}, capacity {cap:.3f}/net cycle, queue peak {peak:.1f}")  # fmt: skip
+    w.feed.check_done()
+
+
+@cocotb.test(timeout_time=500, timeout_unit="ms")  # a broken DUT must fail, not hang
+async def tc_line_rate_overload(dut):
+    """Scenario 8, overload (Karar 10): two floods at IPG 0, all OUT, full packets. First 6-byte messages of unknown
+    types (the MoldUDP64 line-rate floor, 181 per packet), then 12-byte 'S' and 'W' (the smallest valid ITCH 5.0,
+    103 per packet). For each, the queue model says whether the commit FIFO must fill at this profile's capacity:
+    then at least one whole packet drops, else none may. Loss only at the FIFO: every frame, message and event
+    arrives; each dropped packet is counted with all its entries, the next committed entry has overflow_before
+    (the ring model checks every entry byte by byte)."""
+    net_ps, host_ps, _ = profile()
+    w, sysm, host = await ring_system(dut, LINE_RING_LOG2)
+    sysm.keep = False
+    rng = random.Random(random.getrandbits(32))
+    seq, verdicts = 1000, {}
+    for name, flood in (("6-byte unknown", line_rate.flood_unknown), ("12-byte valid", line_rate.flood_small)):
+        packets = flood(rng, line_packets())
+        peak = line_rate.queue_peak(packets, net_ps, host_ps)
+        drops = line_rate.verdict(peak)
+        flags, first, pending = len(sysm.ring_flags), sysm.ring_read, sysm.ring_pending
+        seq, d = await line_rate_phase(dut, w, sysm, host, seq, packets, name)
+        check_line_rate(name, d, packets, drops)
+        # A drop's flag goes on the next committed entry: one of the last flood's drops may flag this flood's first
+        # entry, and one of this flood's may still wait for the next (the model's pending flag).
+        new = sysm.ring_flags[flags:]
+        if drops:
+            assert new[int(pending) :] or sysm.ring_pending, f"{name}: packets dropped, no overflow_before"
+        else:
+            assert new == ([first] if pending else []), f"{name}: overflow_before on {new}, no drop in this flood"
+        verdicts[name] = (round(peak, 1), d["RING_DROP_PKTS"])
+    assert not sysm.ring_orders, "no order entries (no rules, no mailbox)"
+    dut._log.info(f"overload at capacity {line_rate.capacity(net_ps, host_ps):.3f}/net cycle: "
+                  f"(queue peak, packets dropped) {verdicts}")  # fmt: skip
+    w.feed.check_done()
+
+
 # The long tests run as their own pytest entries.
 LONG_TESTS = ("tc_rx_csr_random", "tc_feed_random", "tc_itch_random")
 
 
 REAL_TESTS = ("tc_real_itch",)  # marker real: needs the downloaded data
+LINE_TESTS = ("tc_line_rate_sustained", "tc_line_rate_overload")  # group line_rate
 
 
 def directed_tests() -> list[str]:
-    return [name for name in globals() if name.startswith("tc_") and name not in LONG_TESTS + REAL_TESTS]
+    return [name for name in globals() if name.startswith("tc_") and name not in LONG_TESTS + REAL_TESTS + LINE_TESTS]
+
+
+def group_tests(group: str) -> list[str] | str:
+    return directed_tests() if group == "directed" else list(LINE_TESTS) if group == "line_rate" else group
 
 
 # Clock profiles: (net period, host period); jitter = the CDC jitter model in the build.
@@ -2072,7 +2175,8 @@ def directed_tests() -> list[str]:
     [("directed", 0, "net2host"), ("directed", 0, "host2net"),
      ("tc_rx_csr_random", 0, "net2host"), ("tc_rx_csr_random", 1, "jitter"),
      ("tc_feed_random", 0, "net2host"), ("tc_feed_random", 1, "jitter"),
-     ("tc_itch_random", 0, "net2host"), ("tc_itch_random", 1, "jitter")],
+     ("tc_itch_random", 0, "net2host"), ("tc_itch_random", 1, "jitter"),
+     ("line_rate", 0, "net2host"), ("line_rate", 0, "host2net"), ("line_rate", 1, "jitter")],
 )  # fmt: skip
 def test_rx_csr(group, jit, ratio):
     assert ratio in PROFILES
@@ -2081,7 +2185,7 @@ def test_rx_csr(group, jit, ratio):
         filelists=["common.f", "core.f", "csr.f", "top.f"],
         test_module="test_rx_csr",
         defines={"HFT_SIM_CDC_JITTER": 1} if jit else {},
-        testcase=directed_tests() if group == "directed" else group,
+        testcase=group_tests(group),
         extra_env={"GROUP": group, "JITTER": jit, "RATIO": ratio},
     )
 
