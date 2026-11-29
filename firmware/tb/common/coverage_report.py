@@ -50,6 +50,15 @@ B2B_REASON_BINS = [f"b2b_{a}_{b}" for r in RxReason if r != RxReason.OK for a, b
 MOLD_DROPS = [s for s in MoldStatus if s not in ACCEPTED]
 B2B_STATUS_BINS = [f"b2b_{a}_{b}" for s in MOLD_DROPS for a, b in (("OK", s.name), (s.name, "OK"))]
 
+# Backpressure x transaction type. AXI-Lite (hft_csr): BREADY or RREADY low while the response of each kind of
+# access is valid. Ring AXI W (event_ring_writer): AWREADY low, WREADY low on a burst's first beat or a later one, and
+# B answers so late that MAX_OUTSTANDING bursts wait for them while the next entry is ready (the writer ties BREADY
+# high, so the memory holds it back only by answering late), each on a burst to an ordinary slot and to the last slot
+# before the wrap. The writer does not look at the entry's kind (it writes the 1024-bit word): no entry kind cross.
+AXIL_STALL_BINS = [f"b_stalled_{k}" for k in ("reg", "mem", "ro", "unmapped")]
+AXIL_STALL_BINS += [f"r_stalled_{k}" for k in ("reg", "mem", "wo", "unmapped")]
+RING_STALL_BINS = [f"{ch}_stall_{at}" for ch in ("aw", "w_first", "w_later", "b_late") for at in ("slot", "last")]
+
 RING_STATES = [f"{s}_phase{p}" for s in ("empty", "half", "full", "wrap") for p in (0, 1)]
 
 # audit/04 §4: each cross -> (group, bins). A cross in PENDING has no bins yet (audit/16 S4 adds them).
@@ -59,12 +68,14 @@ CROSSES: dict[str, list[tuple[str, list[str]]]] = {
         ("eth_ip_udp_rx.tc_random_golden", B2B_REASON_BINS),
         ("moldudp64_rx.tc_random_golden", B2B_STATUS_BINS),
     ],
+    "backpressure pattern x transaction type": [
+        ("hft_csr.tc_axil_random", AXIL_STALL_BINS),
+        ("event_ring_writer_512", RING_STALL_BINS),
+        ("event_ring_writer_64", RING_STALL_BINS),
+    ],
     "ring state x phase": [("event_ring_writer_512", RING_STATES), ("event_ring_writer_64", RING_STATES)],
 }
-PENDING = (
-    "backpressure pattern x transaction type",
-    "rule field limits x risk checks",
-)
+PENDING = ("rule field limits x risk checks",)
 
 
 @dataclass

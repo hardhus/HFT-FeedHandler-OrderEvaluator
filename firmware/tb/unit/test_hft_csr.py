@@ -30,6 +30,7 @@ from cocotbext.axi import AxiLiteBus, AxiLiteMaster, AxiResp
 from common.axil import AxilDriver
 from common.clocks import start_clock
 from common.coverage import Coverage
+from common.coverage_report import AXIL_STALL_BINS
 from common.runner import run_cocotb
 from model.csr import OKAY, SLVERR, CsrModel, Field, Reg, mem, wstrb_mask
 
@@ -571,8 +572,20 @@ async def tc_reset_mid_traffic(dut):
     assert dropped > 0 and answered > 0, f"{dropped} dropped, {answered} answered: both kinds of reset point"
 
 
+def access_kind(csr: Csr, a: int, write: bool) -> str:
+    reg = csr.model.by_addr.get(a)
+    if csr.model.mem_at(a) is not None:
+        return "mem"
+    if reg is None:
+        return "unmapped"
+    if write:
+        return "reg" if reg.writable else "ro"
+    return "reg" if reg.readable else "wo"
+
+
 def axil_bins(csr: Csr) -> list[str]:
     bins = ["order_aw_first", "order_w_first", "order_same", "b_stalled", "r_stalled"]
+    bins += AXIL_STALL_BINS  # audit/04 §4 backpressure x transaction type
     bins += ["outstanding_w2", "outstanding_r2"]
     bins += [f"read_{r.path}" for r in csr.model.regs if r.readable]
     bins += [f"write_{r.path}" for r in csr.model.regs if r.writable]
@@ -623,6 +636,8 @@ async def tc_axil_random(dut):
                 reads.append((drv.read_nowait(a, rng.randint(0, 2)), csr.model.read(a), a))
         for p, want, a, strb in writes:
             assert (await p.wait())[1] == want, f"BRESP of write to {a:#06x}"
+            if p.stalled:
+                cov.hit(f"b_stalled_{access_kind(csr, a, True)}")
             reg = by_addr.get(a)
             hit = csr.model.mem_at(a)
             if hit is not None:
@@ -643,6 +658,8 @@ async def tc_axil_random(dut):
                     cov.hit("wstrb_mixed")
         for p, want, a in reads:
             assert await p.wait() == want, f"read {a:#06x}"
+            if p.stalled:
+                cov.hit(f"r_stalled_{access_kind(csr, a, False)}")
             reg = by_addr.get(a)
             hit = csr.model.mem_at(a)
             if hit is not None:

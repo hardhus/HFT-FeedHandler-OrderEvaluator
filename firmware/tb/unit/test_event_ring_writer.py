@@ -18,6 +18,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 from common.axi_ram import Ram, write_bus
 from common.coverage import Coverage
+from common.coverage_report import RING_STALL_BINS
 from common.runner import run_cocotb
 from model.desc_gen import ENTRY_BYTES
 from model.ring import IDX_MOD, PACINGS, RingConsumer, phase_of, slot_addr, stamp
@@ -634,8 +635,10 @@ async def tc_lossless_random(dut):
     cons = b.consumer(size_log2=size_log2)
     cov = Coverage(
         f"event_ring_writer_{b.data_w}",
-        [f"{state}_phase{p}" for state in ("empty", "half", "full", "wrap") for p in (0, 1)],
+        [f"{state}_phase{p}" for state in ("empty", "half", "full", "wrap") for p in (0, 1)] + RING_STALL_BINS,
     )
+    fired = {"aw": 0, "w": 0, "b": 0}  # handshakes so far: burst k writes slot k % n (entries go to slots in order)
+    max_out = int(dut.MAX_OUTSTANDING.value)
     pending: deque[bytes] = deque()
     done = 0
 
@@ -670,8 +673,42 @@ async def tc_lossless_random(dut):
         if prod % n == n - 1:
             cov.hit(f"wrap_phase{phase}")
 
+        def at(k: int) -> str:
+            return "last" if k % n == n - 1 else "slot"
+
+        for ch in ("aw", "w"):  # the memory's pauses: ready low while the writer holds valid
+            valid, ready = getattr(dut, f"m_axi_hmw_{ch}valid").value, getattr(dut, f"m_axi_hmw_{ch}ready").value
+            if valid and not ready:
+                name = "aw" if ch == "aw" else "w_first" if fired["w"] % b.beats == 0 else "w_later"
+                cov.hit(f"{name}_stall_{at(fired[ch] // b.beats if ch == 'w' else fired[ch])}")
+            if valid and ready:
+                fired[ch] += 1
+        # BREADY is tied high: the memory holds the writer back by answering late. The next entry is ready, the ring
+        # has room, and MAX_OUTSTANDING bursts wait for their B: the waiting one is burst out_q + (B answers so far).
+        if dut.raw_valid_q.value and not dut.full_q.value and int(dut.out_q.value) == max_out:
+            cov.hit(f"b_late_stall_{at(fired['b'] + max_out)}")
+        if dut.m_axi_hmw_bvalid.value:
+            fired["b"] += 1
+
+    async def b_holder() -> None:
+        """The writer ties BREADY high: the memory holds it back only by answering late, and the random B pauses never
+        leave MAX_OUTSTANDING bursts waiting. Now and then hold every B until they do and the next entry waits behind
+        them, aimed in turn at the last slot before the wrap and at an ordinary one, so the b_late bins do not depend
+        on the seed."""
+        k = 0
+        while True:
+            await ClockCycles(dut.clk, 4 * n * b.beats)
+            target = n - 1 if k % 2 == 0 else random.randrange(n - 1)
+            while (fired["b"] + max_out) % n != target:
+                await RisingEdge(dut.clk)
+            b.ready(0.1, b_pause=1.0)
+            await ClockCycles(dut.clk, 4 * max_out * b.beats)
+            b.ready(0.1)
+            k += 1
+
     b.on_cycle = sample
     cocotb.start_soon(producer())
+    holder = cocotb.start_soon(b_holder())
     while done < n_total:
         # Each 16384 entries: 256 slow, 256 pausing, the rest fast. Slow profiles spend 64 cycles per entry, so
         # any more of them would make the run hours long and add no new ring state.
@@ -690,6 +727,8 @@ async def tc_lossless_random(dut):
             await ClockCycles(dut.clk, wait)
         else:
             await RisingEdge(dut.clk)
+    holder.cancel()
+    b.ready(0.1)  # a hold the cancel cut short
     cons.flush()
     await b.idle(100)
     assert b.prod() == n_total

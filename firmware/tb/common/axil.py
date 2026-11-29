@@ -39,6 +39,7 @@ class Pending:
     result: tuple[int, int] | None = None  # (rdata or 0, xRESP)
     done: Event = field(default_factory=Event)
     dropped: bool = False  # the subordinate was reset before it answered (see AxilDriver.reset)
+    stalled: int = 0  # cycles its response was valid and not ready
 
     async def wait(self) -> tuple[int, int]:
         await self.done.wait()
@@ -212,6 +213,8 @@ class AxilDriver:
             self.max_outstanding[kind] = max(self.max_outstanding[kind], accepted - done)
             if v and not r:
                 self.stalled[ch] += 1
+                if waiting:
+                    waiting[0].stalled += 1
             if v and r:
                 assert waiting, f"axil: {ch.upper()} response without a request"
                 p = waiting.popleft()
