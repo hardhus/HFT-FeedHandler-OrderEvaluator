@@ -174,13 +174,22 @@ def full_runs(build: Path) -> None:
 def test_coverage_merge(tmp_path):
     """All groups, all bins: no failure; runs of one group add up; the crosses and the pending ones are reported."""
     full_runs(tmp_path)
-    write_run(tmp_path, "risk_check_2", {"risk_check": {"a": 2, "b": 0}})
+    write_run(tmp_path, "order_tx_builder_2", {"order_tx_builder": {"a": 2, "b": 0}})
     fail, warn = coverage_report.report(tmp_path, strict=True)
     assert fail == [] and warn == []
     data = json.loads((tmp_path / "coverage_report.json").read_text())
-    assert data["groups"]["risk_check"] == {"a": 3, "b": 1} and data["files"]["risk_check"] == 2
+    assert data["groups"]["order_tx_builder"] == {"a": 3, "b": 1} and data["files"]["order_tx_builder"] == 2
     md = (tmp_path / "coverage_report.md").read_text()
-    assert "event_ring_writer_512: 8/8 bins hit" in md and "pending (audit/16 S4)" in md
+    assert "event_ring_writer_512: 8/8 bins hit" in md
+
+
+def test_coverage_crosses():
+    """audit/04 §4's five crosses are all mapped, each to bins of expected groups, with no bin twice in a group."""
+    assert len(coverage_report.CROSSES) == 5
+    for cross, parts in coverage_report.CROSSES.items():
+        assert parts, cross
+        for g, want in parts:
+            assert g in coverage_report.EXPECTED and want and len(set(want)) == len(want), (cross, g)
 
 
 def test_coverage_merge_holes_fail(tmp_path):
@@ -203,12 +212,12 @@ def test_coverage_merge_stale(tmp_path):
     """A file older than its group's newest with another bin set is left out: it cannot fill a bin the current runs
     miss. A warning by default, a failure with --strict; a group nobody expects likewise."""
     full_runs(tmp_path)
-    stale = write_run(tmp_path, "risk_old", {"risk_check": {"a": 1, "b": 1, "gone": 1}}, age=3600)
+    stale = write_run(tmp_path, "risk_old", {"order_tx_builder": {"a": 1, "b": 1, "gone": 1}}, age=3600)
     write_run(tmp_path, "extra", {"no_such_group": {"x": 1}})
     fail, warn = coverage_report.report(tmp_path)
     assert fail == [] and len(warn) == 2 and str(stale) in warn[1] + warn[0]
     data = json.loads((tmp_path / "coverage_report.json").read_text())
-    assert data["groups"]["risk_check"] == {"a": 1, "b": 1}
+    assert data["groups"]["order_tx_builder"] == {"a": 1, "b": 1}
     fail, _ = coverage_report.report(tmp_path, strict=True)
     assert len(fail) == 2 and any("stale" in f for f in fail) and any("no_such_group" in f for f in fail)
 

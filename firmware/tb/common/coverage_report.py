@@ -21,6 +21,7 @@ from pathlib import Path
 
 from model.mold import ACCEPTED, MoldStatus
 from model.net import RxReason
+from model.risk import Reason
 
 from common.coverage import REPORT as RUN_FILE
 from common.places import PLACE_BINS
@@ -59,9 +60,18 @@ AXIL_STALL_BINS = [f"b_stalled_{k}" for k in ("reg", "mem", "ro", "unmapped")]
 AXIL_STALL_BINS += [f"r_stalled_{k}" for k in ("reg", "mem", "wo", "unmapped")]
 RING_STALL_BINS = [f"{ch}_stall_{at}" for ch in ("aw", "w_first", "w_later", "b_late") for at in ("slot", "last")]
 
+# Rule field limits x risk checks. risk_check: every reject reason for an order of each source (a rule's or the
+# host's: INVALID and the rest apply to both), and max_qty from both sides (equal: accepted, one more: QTY).
+# strategy_engine: the match limits from both sides, a fire at price == threshold (LE and GE) and at
+# shares == min_shares, and a message one step beyond each that does not fire.
+RISK_LIMIT_BINS = [f"reason_{r.name}_{src}" for r in Reason if r != Reason.NONE for src in ("hw", "host")]
+RISK_LIMIT_BINS += ["qty_equal", "qty_one_over"]
+RULE_LIMIT_BINS = ["price_equal_le", "price_equal_ge", "shares_equal_min"]
+RULE_LIMIT_BINS += ["price_one_beyond_le", "price_one_beyond_ge", "shares_one_below_min"]
+
 RING_STATES = [f"{s}_phase{p}" for s in ("empty", "half", "full", "wrap") for p in (0, 1)]
 
-# audit/04 §4: each cross -> (group, bins). A cross in PENDING has no bins yet (audit/16 S4 adds them).
+# audit/04 §4: each of its five crosses -> (group, bins).
 CROSSES: dict[str, list[tuple[str, list[str]]]] = {
     "message class x alignment x position in packet": [("rx_csr.tc_itch_random", PLACE_BINS)],
     "drop reason x back-to-back packets": [
@@ -73,9 +83,9 @@ CROSSES: dict[str, list[tuple[str, list[str]]]] = {
         ("event_ring_writer_512", RING_STALL_BINS),
         ("event_ring_writer_64", RING_STALL_BINS),
     ],
+    "rule field limits x risk checks": [("risk_check", RISK_LIMIT_BINS), ("strategy_engine", RULE_LIMIT_BINS)],
     "ring state x phase": [("event_ring_writer_512", RING_STATES), ("event_ring_writer_64", RING_STATES)],
 }
-PENDING = ("rule field limits x risk checks",)
 
 
 @dataclass
@@ -137,7 +147,6 @@ def render(m: Merged, fail: list[str], warn: list[str]) -> str:
             hits = m.groups.get(g, {})
             got = sum(1 for b in want if hits.get(b, 0))
             out.append(f"  - {g}: {got}/{len(want)} bins hit")
-    out += [f"- **{cross}**: pending (audit/16 S4)" for cross in PENDING]
     out += ["", "## Groups", ""]
     for g, bins in sorted(m.groups.items()):
         empty = [b for b, n in bins.items() if n == 0]
@@ -155,7 +164,7 @@ def report(build: Path, strict: bool = False) -> tuple[list[str], list[str]]:
     m = collect(build)
     fail, warn = problems(m, strict)
     data = {"groups": m.groups, "files": m.files, "stale": m.stale, "fail": fail, "warn": warn,
-            "crosses": {c: {g: want for g, want in parts} for c, parts in CROSSES.items()}, "pending": list(PENDING)}  # fmt: skip
+            "crosses": {c: {g: want for g, want in parts} for c, parts in CROSSES.items()}}  # fmt: skip
     (build / f"{REPORT}.json").write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
     (build / f"{REPORT}.md").write_text(render(m, fail, warn))
     return fail, warn

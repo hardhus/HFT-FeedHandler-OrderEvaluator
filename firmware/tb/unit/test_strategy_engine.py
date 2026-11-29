@@ -9,7 +9,7 @@ directed tests check hand-written values on top of that.
 
 import random
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cocotb
@@ -17,6 +17,7 @@ import pytest
 from cocotb.triggers import ReadOnly, RisingEdge
 from common.clocks import start_clock
 from common.coverage import Coverage
+from common.coverage_report import RULE_LIMIT_BINS
 from common.runner import run_cocotb
 from model.itch import Bitmap, Event, ItchConfig, encode, expect, wire
 from model.mold import ACCEPTED, MoldStatus
@@ -105,6 +106,7 @@ BINS = [
     "static_err_locate", "static_err_tif", "static_err_action", "static_err_qty0", "static_err_qty_big",
     "static_err_price", "queue_over_8", "commit_and_arm_same_cycle", "arm_and_disarm_same_cycle",
     "command_blocks_message", "arm_on_fire_cycle", "arm_on_accept_cycle", "gate_blocks_fire", "kill_rise_disarms",
+    *RULE_LIMIT_BINS,  # audit/04 §4 rule field limits x risk checks
 ]  # fmt: skip
 
 
@@ -242,6 +244,14 @@ class Engine:
             self.hit("malformed_a")
         if e.type not in b"AFP" and any(r.locate == e.locate and r.enable for r in s.rules) and s.armed:
             self.hit("other_type_on_rule_locate")
+        for i, r in enumerate(s.rules):  # one step beyond a match limit: the same message at the limit would match
+            if not (r.enable and s.armed >> i & 1 and not static_error(r)) or matches(r, e):
+                continue
+            le = r.price_op == PriceOp.LE
+            if e.price == r.price_threshold + (1 if le else -1) and matches(r, replace(e, price=r.price_threshold)):
+                self.hit(f"price_one_beyond_{'le' if le else 'ge'}")
+            if e.shares + 1 == r.min_shares and matches(r, replace(e, shares=r.min_shares)):
+                self.hit("shares_one_below_min")
 
     def _cover_fire(self, i: int, e: Event, with_pkt: bool, arm: int | None) -> None:
         r = self.model.rules[i]
@@ -254,6 +264,10 @@ class Engine:
             self.hit("qty_min_shares" if e.shares < r.qty else "qty_min_cap")
         if r.price_mode == PriceMode.THRESHOLD:
             self.hit("price_threshold_mode")
+        if e.price == r.price_threshold:
+            self.hit(f"price_equal_{'le' if r.price_op == PriceOp.LE else 'ge'}")
+        if e.shares == r.min_shares:
+            self.hit("shares_equal_min")
         if with_pkt:
             self.hit("fire_with_pkt_same_cycle")
 

@@ -22,6 +22,7 @@ import pytest
 from cocotb.triggers import ReadOnly, RisingEdge
 from common.clocks import start_clock
 from common.coverage import Coverage
+from common.coverage_report import RISK_LIMIT_BINS
 from common.runner import run_cocotb
 from model.itch import wire
 from model.order import PRICE_LIMIT_MAX, QTY_LIMIT, USER_REF_MAX, OrderReq, Source, TxConfig, TxPort, template
@@ -72,6 +73,7 @@ BINS = [
     "lookup_same_cycle_write", "invalid_host_clordid", "kill_masks_invalid", "second_cancel_while_draining",
     "accept_while_draining", "rej_dropped", "accept_last_credit", "last_budget_add_zero", "last_budget_add",
     "token_tick_one_plus_one", "token_tick_refill_only", "drain_last_preempted",
+    *RISK_LIMIT_BINS,  # audit/04 §4 rule field limits x risk checks
 ]  # fmt: skip
 
 
@@ -295,6 +297,11 @@ class Env:
     def _cover_decision(self, o: OrderReq, reason: Reason, s: int, held: int) -> None:
         if reason != Reason.NONE:
             self.hit(f"reason_{reason.name}")
+            self.hit(f"reason_{reason.name}_{'hw' if o.source == Source.RULE else 'host'}")
+        if reason == Reason.NONE and o.qty == self.risk.limits.max_qty:
+            self.hit("qty_equal")
+        if reason == Reason.QTY and o.qty == self.risk.limits.max_qty + 1:
+            self.hit("qty_one_over")
         if reason == Reason.KILL and self.cov is not None and not (0 < o.qty < QTY_LIMIT):
             self.hit("kill_masks_invalid")
         if reason == Reason.INVALID and self.tx.refs_left() == 0:
@@ -740,6 +747,8 @@ async def every_bin(e: Env) -> None:
     await e.open_path(limits=lim, budget=0)
     await e.step(hw_order=hw(qty=10, price=1000))  # reason_BUDGET (notional 10,000 passes)
     await e.idle(3)
+    e.host.append(order(qty=10, price=1000))  # reason_BUDGET_host
+    await e.drain()
     for add in (0, 5):  # the last unit spent with an add in the decision's step (taken at s, decided at s + 3)
         await e.step(budget_add=1)
         await e.idle(4)  # a token
@@ -765,7 +774,8 @@ async def every_bin(e: Env) -> None:
     await e.step(limits=big, tx_en=True)
     for q in range(1, 10):  # 8 queued, the 9th reason_TX_BUSY
         await e.step(hw_order=hw(qty=q), ready=False)
-    await e.idle(3, ready=False)
+    e.host.append(order())  # reason_TX_BUSY_host
+    await e.idle(4, ready=False)
     await e.step(kill=True, ready=True)  # cancel_kill, handover_on_cancel: 7 held
     e.host.append(order())
     await e.step(ready=False)  # host_paused_by_drain
@@ -799,6 +809,8 @@ async def every_bin(e: Env) -> None:
     e.ret_p = 0.0
     for _ in range(18):  # accept_last_credit, reason_RING_FULL, rej_dropped
         await e.step(hw_order=hw())
+    e.host.append(order())  # reason_RING_FULL_host (no credit has come back)
+    await e.idle(4)
     await e.drain()
     # Accepts at a refill tick (token_tick_one_plus_one, token_tick_refill_only): the bucket drained to 1 with
     # refill 1, at every phase of the period; then orders every cycle with refill 3, so each tick finds no token.
