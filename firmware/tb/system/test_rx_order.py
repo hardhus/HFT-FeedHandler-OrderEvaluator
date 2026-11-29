@@ -20,6 +20,7 @@ template and TX_COMMIT, TX_USERREF_NEXT, tx_en, and kill released last.
 """
 
 import json
+import math
 import os
 import random
 from dataclasses import dataclass, field, replace
@@ -44,7 +45,8 @@ from common.csr_env import (
 )
 from common.exchange import Exchange
 from common.itch_real import Retired, fetch, load, packets
-from common.runner import run_cocotb
+from common.latency import LatencyLog
+from common.runner import BUILD, run_cocotb
 from model import mold
 from model.csr import OKAY, addr
 from model.desc_gen import FLAG_OVERFLOW_BEFORE, Kind, decode
@@ -639,6 +641,241 @@ async def tc_order_kill_latency_under_burst(dut):
     assert burst <= base + KILL_EXTRA_BOUND * net_ps, (
         f"burst {burst} ps > slowest base {base} ps + {KILL_EXTRA_BOUND} net cycles"
     )
+    w.feed.check_done()
+
+
+# ---- the latency report (audit/16 S1)
+
+
+@dataclass
+class LatencyWatch:
+    """Net and host edges with their sim times, and the events the latency report measures. Edges are numbered as in
+    OrderWatch: a value read after edge c is valid 'after edge c'; a beat seen with tvalid after edge c is taken at
+    edge c + 1. Host edges are numbered the same way on host_clk."""
+
+    dut: object
+    t_net: list = field(default_factory=lambda: [0])  # t_net[c]: sim time (ps) of net edge c
+    t_host: list = field(default_factory=lambda: [0])
+    sof: list = field(default_factory=list)  # edges taking a frame's first beat on s_axis_rx
+    eof: list = field(default_factory=list)  # edges taking its last beat
+    udp: list = field(default_factory=list)  # per payload packet, the edges at which moldudp64_rx takes its beats
+    msg: dict = field(default_factory=dict)  # seq -> edge after which m_msg_valid carries it
+    ev: dict = field(default_factory=dict)  # seq -> edge after which m_ev_valid carries it
+    fwd: list = field(default_factory=list)  # edges after which a forwarded packet event is valid
+    tx: list = field(default_factory=list)  # edges after which a TX frame's first beat is valid
+    wlast: list = field(default_factory=list)  # host edges taking each burst's last W beat (burst k: ring entry k)
+    stalls: int = 0  # host cycles with AWVALID or WVALID and the memory not ready
+
+    def __post_init__(self) -> None:
+        cocotb.start_soon(self._net())
+        cocotb.start_soon(self._host())
+
+    async def _net(self) -> None:
+        d = self.dut
+        rx_busy = udp_busy = tx_busy = False
+        while True:
+            await RisingEdge(d.net_clk)
+            await ReadOnly()
+            self.t_net.append(get_sim_time("ps"))
+            c = len(self.t_net) - 1
+            if d.s_axis_rx_tvalid.value:
+                if not rx_busy:
+                    self.sof.append(c + 1)
+                rx_busy = not d.s_axis_rx_tlast.value
+                if not rx_busy:
+                    self.eof.append(c + 1)
+            if d.m_axis_udp_tvalid.value:
+                if not udp_busy:
+                    self.udp.append([])
+                self.udp[-1].append(c + 1)
+                udp_busy = not d.m_axis_udp_tlast.value
+            if d.m_msg_valid.value:
+                self.msg.setdefault(int(d.m_msg_seq.value), c)
+            if d.m_ev_valid.value:
+                self.ev.setdefault(int(d.m_ev_seq.value), c)
+            if d.m_fwd_pkt_valid.value:
+                self.fwd.append(c)
+            if d.m_axis_tx_tvalid.value:  # tready is 1 in this test (asserted there)
+                if not tx_busy:
+                    self.tx.append(c)
+                tx_busy = not d.m_axis_tx_tlast.value
+
+    async def _host(self) -> None:
+        d = self.dut
+        while True:
+            await RisingEdge(d.host_clk)
+            await ReadOnly()
+            self.t_host.append(get_sim_time("ps"))
+            h = len(self.t_host) - 1
+            if (d.m_axi_hmw_awvalid.value and not d.m_axi_hmw_awready.value) or (
+                d.m_axi_hmw_wvalid.value and not d.m_axi_hmw_wready.value
+            ):
+                self.stalls += 1
+            if d.m_axi_hmw_wvalid.value and d.m_axi_hmw_wready.value and d.m_axi_hmw_wlast.value:
+                self.wlast.append(h + 1)
+
+    def host_after(self, net_edge: int, n: int) -> int:
+        """The n-th host edge after net edge net_edge (strictly: a host edge at the same time is not after it, the
+        flops of both clocks sample the old values there)."""
+        t0 = self.t_net[net_edge]
+        first = next(h for h in range(1, len(self.t_host)) if self.t_host[h] > t0)
+        return first + n - 1
+
+    def delta(self, net_edge: int) -> int:
+        """Time (ps) from net edge net_edge to the first host edge after it."""
+        return self.t_host[self.host_after(net_edge, 1)] - self.t_net[net_edge]
+
+
+# Fillers in front of the trigger message put its first byte at frame offset k mod 8 (key k). Without fillers it is
+# at 64: 42 bytes of headers, the 20-byte MoldUDP64 header and its 2-byte length.
+ALIGN_FILLERS = {0: "SF", 1: "X", 2: "F", 3: "H", 4: "L", 5: "D", 6: "S", 7: "h"}
+LAT_OTHER = 6  # a locate no rule watches
+UDP_HDR = 42  # Ethernet, IPv4 and UDP headers: payload byte 0 is frame byte 42
+MOLD_FIRST = 22  # the first message's first byte in the payload: the 20-byte header and the 2-byte length
+# Hops from the module headers, in edges (a value 'after edge c', a beat 'taken at edge c'):
+ETH_FIRST = 7  # eth_ip_udp_rx: the SOF beat taken at edge S, the first payload beat taken at edge S + 7
+MSG_AFTER_BEAT = 1  # moldudp64_rx: the beat holding a message's last byte taken at edge b, m_msg_valid after b + 1
+FWD_AFTER_TLAST = PKT_LATENCY + ITCH_LATENCY - 1  # the payload's tlast taken at edge U, forwarded event after U + 4
+TX_AFTER_FWD = STRAT_LATENCY + 1 + RISK_LATENCY + 1  # the forwarded event -> the first TX beat (tc_order_rule)
+# The host path. A packet's commit: event_packer raises fifo_commit 1 cycle after the forwarded event (edge F + 2
+# takes it) and the crossing pointer steps to the first entry 1 edge later: F + 3. An order entry: the first TX beat
+# valid after edge T is taken at T + 1, m_sent_* is valid after T + 1, event_packer takes it at T + 2 and writes and
+# commits it after T + 3 (its header: at the earliest; nothing else is in flight here), so the pointer steps at T + 5.
+PKT_TO_STEP = 3
+SENT_TO_STEP = 5
+# From that net edge, host edges: 2 synchronizer stages (cdc_async_fifo u_wptr_sync), empty falls (3rd), the writer
+# pops the word into raw_q (4th), takes it: AWVALID and WVALID (5th), the memory takes beat 0 (6th) and the beat with
+# wlast (7th). With the writer busy, an entry is taken in the edge that takes the last beat ahead of it: 2 edges later.
+HOST_EDGES = 7
+BURST_EDGES = 1024 // 512  # beats of an entry at RING_DATA_W = 512
+# Measured (Karar 1): one 'A' in a 100-byte frame (13 beats), from SOF: msg, event, first TX beat; and from EOF.
+CANONICAL = {"msg_sof": 16, "ev_sof": 18, "tx_sof": 26, "tx_eof": 13}
+
+
+def tail_edges(frame: bytes, payload: int) -> int:
+    """eth_ip_udp_rx: the payload's tlast 1 edge after the input tlast, 2 if the last input beat holds > 2 payload
+    bytes (its header). The frames here are not padded: the payload ends with the frame."""
+    assert len(frame) == UDP_HDR + payload, "a padded frame (the tail rule differs)"
+    last = len(frame) - 8 * ((len(frame) - 1) // 8)
+    return 2 if min(last, payload) > 2 else 1
+
+
+async def to_phase(dut, net_ps: int, host_ps: int, th0: int, window: tuple[int, int], gap: int) -> None:
+    """Wait for a net edge after which a frame sent with this gap has its SOF beat taken at an edge whose phase
+    against host_clk ((t - th0) mod host_ps, th0 a host edge) lies in window [lo, hi)."""
+    lo, hi = window
+    while True:
+        await RisingEdge(dut.net_clk)
+        if lo <= (get_sim_time("ps") + (gap + 1) * net_ps - th0) % host_ps < hi:
+            return
+
+
+@cocotb.test(timeout_time=50, timeout_unit="ms")  # a broken DUT must fail, not hang
+async def tc_latency_report(dut):
+    """audit/04 §3.5, audit/16 S1: the latency from SOF and from the last beat (EOF) to the message vector, the ITCH
+    event, the first TX beat, and the AXI W beat with wlast of the packet's first entry and of its ORDER_SENT entry,
+    written to <build>/latency/<profile>.json (`just latency` merges and prints them).
+
+    The gate is exact, in edges (Karar 1 and 2): every net hop by its module header's latency, the host path as
+    HOST_EDGES host edges after the net edge where the commit FIFO's crossing pointer steps to the entry (a busy
+    writer: BURST_EDGES after the entry ahead of it), and the canonical case against the measured CANONICAL. Packets:
+    one 'A' with its SOF swept over every phase of host_clk against net_clk (at most 8; so the crossing meets
+    host_clk in every phase), the 'A' at each byte offset mod 8 behind filler messages, 8 messages, and no order."""
+    ratio = os.environ["RATIO"]
+    net_ps, host_ps, jit = PROFILES[ratio]
+    w, sysm, host, oh, watch = await order_system(dut, {0: BUY_ON_ADD}, size_log2=8)
+    lat = LatencyWatch(CoreTaps(dut))
+    await RisingEdge(dut.host_clk)
+    await RisingEdge(dut.host_clk)
+    th0 = lat.t_host[-1]
+    n_win = 1 if jit else min(host_ps // math.gcd(net_ps, host_ps), 8)  # jitter: the phase is random anyway
+    windows = [(k * host_ps // n_win, (k + 1) * host_ps // n_win) for k in range(n_win)]
+
+    cases: list[tuple[str, list[bytes], tuple[int, int] | None]] = []  # name, messages, phase window
+    for k, win in enumerate(windows):
+        cases.append((f"1 msg, phase {k}", [order(LOC, 1000 + k)], None if jit else win))
+    for k, fill in ALIGN_FILLERS.items():
+        msgs = [*(encode(t) for t in fill), order(LOC, 1100 + k)]
+        assert (UDP_HDR + MOLD_FIRST + sum(len(m) + 2 for m in msgs[:-1])) % 8 == k
+        cases.append((f"A at byte {k} mod 8", msgs, None))
+    cases.append(("8 msgs", [order(LOC, 1200), *(order(LAT_OTHER, 1200 + i) for i in range(1, 8))], None))
+    cases.append(("no order", [order(LAT_OTHER, 1300)], None))
+
+    seq, sent, want = 100, [], []
+    for name, msgs, win in cases:
+        trigger = name != "no order"
+        if trigger:
+            await oh.arm(1)  # the last order disarmed the rule
+        gap = 4
+        if win is not None:
+            await to_phase(dut, net_ps, host_ps, th0, win, gap)
+        frame = feed_frame(mold.pack(SESSION, seq, msgs), 0)
+        idx = (len(lat.sof), len(lat.udp))
+        await sysm.send(frame, gap=gap, name=name)
+        await settle(dut, 64)  # the order and its entry are out before the next packet's first message
+        sent.append((name, msgs, trigger, frame, seq, idx))
+        if trigger:
+            k = next(i for i, m in enumerate(msgs) if m[0] == ord("A") and int.from_bytes(m[1:3], "big") == LOC)
+            want.append((hw_order(0, BUY_ON_ADD, sysm, k), len(want) + 1))
+        seq += len(msgs)
+    v = await drain_checked(w, sysm, host, watch, len(want))
+    check_frames(watch, want)
+    assert v["ORDERS_SENT_HW"] == len(want)
+    assert lat.stalls == 0, f"the TB memory held AWREADY or WREADY low in {lat.stalls} host cycles"
+    entry_of = {e["seq"]: e["ring_idx"] for e in sysm.ring_log}
+    order_of = [idx for idx, _ in sysm.ring_orders]
+
+    def wlast_rule(idx: int, step: int) -> int:
+        """The host edge that must take entry idx's wlast beat: HOST_EDGES after its step, or BURST_EDGES after the
+        entry ahead of it."""
+        return max(lat.host_after(step, HOST_EDGES), lat.wlast[idx - 1] + BURST_EDGES if idx else 0)
+
+    log = LatencyLog(ratio, net_ps, host_ps, jit)
+    deltas, k_order = set(), 0
+    for name, msgs, trigger, frame, seq0, (i_rx, i_udp) in sent:
+        S, E, udp = lat.sof[i_rx], lat.eof[i_rx], lat.udp[i_udp]
+        U, beats = udp[-1], E - S + 1
+        payload = len(frame) - UDP_HDR
+        msg, ev = lat.msg[seq0], lat.ev[seq0]
+        fwd = next(f for f in lat.fwd if f > U)
+        hops = {
+            "beats": (beats, -(-len(frame) // 8)),
+            "first payload beat": (udp[0], S + ETH_FIRST),
+            "payload tlast": (U, E + tail_edges(frame, payload)),
+            "message": (msg, udp[(MOLD_FIRST + len(msgs[0]) - 1) // 8] + MSG_AFTER_BEAT),
+            "event": (ev, msg + ITCH_LATENCY),
+            "forwarded event": (fwd, U + FWD_AFTER_TLAST),
+        }
+        e_idx = entry_of[seq0]
+        e_step = fwd + PKT_TO_STEP
+        hops["entry wlast"] = (lat.wlast[e_idx], lat.host_after(e_step, HOST_EDGES))  # the writer is idle
+        if name.startswith("1 msg"):
+            deltas.add(lat.delta(e_step))
+        t_sof, t_eof = lat.t_net[S - 1], lat.t_net[E]
+        row = {"beats": beats, "msg_sof": msg - (S - 1), "msg_eof": msg - E, "ev_sof": ev - (S - 1),
+               "ev_eof": ev - E, "entry_ns_sof": (lat.t_host[lat.wlast[e_idx]] - t_sof) / 1000,
+               "entry_ns_eof": (lat.t_host[lat.wlast[e_idx]] - t_eof) / 1000, "entry_delta_ps": lat.delta(e_step)}  # fmt: skip
+        if trigger:
+            tx = next(t for t in lat.tx if t > fwd)
+            o_idx = order_of[k_order]
+            k_order += 1
+            o_step = tx + SENT_TO_STEP
+            hops["first TX beat"] = (tx, fwd + TX_AFTER_FWD)
+            hops["ORDER_SENT wlast"] = (lat.wlast[o_idx], wlast_rule(o_idx, o_step))
+            row |= {"tx_sof": tx - (S - 1), "tx_eof": tx - E,
+                    "order_ns_sof": (lat.t_host[lat.wlast[o_idx]] - t_sof) / 1000,
+                    "order_ns_eof": (lat.t_host[lat.wlast[o_idx]] - t_eof) / 1000,
+                    "order_queued": lat.wlast[o_idx] != lat.host_after(o_step, HOST_EDGES)}  # fmt: skip
+        log.add(name, **row)
+        dut._log.info(f"{name}: {row}")
+        bad = {hop: got_want for hop, got_want in hops.items() if got_want[0] != got_want[1]}
+        assert not bad, f"{name}: (measured, want) differ: {bad}"
+        if name.startswith("1 msg"):
+            got = {k: row[k] for k in CANONICAL}
+            assert got == CANONICAL, f"{name}: {got}, measured before {CANONICAL}"
+    assert len(deltas) == n_win, f"the sweep met host_clk in {len(deltas)} phases, wants {n_win}: {sorted(deltas)}"
+    path = log.write(BUILD)
+    dut._log.info(f"latency rows: {path}")
     w.feed.check_done()
 
 

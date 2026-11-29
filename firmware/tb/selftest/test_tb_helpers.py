@@ -11,6 +11,7 @@ from common.clocks import PROFILES, profile
 from common.coverage import REPORT, Coverage
 from common.filelist import read_filelist
 from common.junit import tidy_junit
+from common.latency import LatencyLog, merge
 from common.runner import (
     FILELISTS,
     REPO,
@@ -132,6 +133,30 @@ def test_coverage_report(tmp_path):
         "first": {"bins": {"x": 1}, "empty": []},
         "second": {"bins": {"y": 2, "z": 1}, "empty": []},
     }, "groups sharing a run directory keep separate entries"
+
+
+def test_latency_merge(tmp_path):
+    """Each profile's file goes into the merged report; phases of one case share a table row as a range, a case
+    without an order shows '-', and the note on what is not measured is there."""
+    a = LatencyLog("net2host", 6400, 4000, 0)
+    for k, ns in enumerate((82.8, 79.6)):
+        a.add(f"1 msg, phase {k}", beats=13, msg_sof=16, ev_sof=18, tx_sof=26, tx_eof=13, entry_ns_eof=ns)
+    a.add("no order", beats=13, msg_sof=16, ev_sof=18, entry_ns_eof=80.0)
+    a.add("8 msgs", beats=46, msg_sof=16, ev_sof=18, tx_sof=59, tx_eof=13, order_ns_eof=147.6, order_queued=True)
+    a.write(tmp_path)
+    LatencyLog("host2net", 4000, 6400, 0).write(tmp_path)
+    js, md = merge(tmp_path)
+    assert sorted(json.loads(js.read_text())) == ["host2net", "net2host"]
+    text = md.read_text()
+    assert "| 1 msg | 13 | 16 | 18 | 26 | 13 | 79.6..82.8 | - |" in text
+    assert "| no order | 13 | 16 | 18 | - | - | 80 | - |" in text
+    assert "| 8 msgs | 46 | 16 | 18 | 59 | 13 | - | 147.6 (waited) |" in text
+    assert "## host2net: net 250.00 MHz, host 156.25 MHz" in text and "Not measured here" in text
+
+
+def test_latency_merge_without_rows_fails(tmp_path):
+    with pytest.raises(SystemExit, match="no latency files"):
+        merge(tmp_path)
 
 
 def test_failure_lines_lists_every_failed_test(tmp_path, monkeypatch):

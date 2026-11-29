@@ -141,6 +141,12 @@ itch-real *ARGS:
 itch-real-rtl *ARGS:
     uv run pytest -n auto --dist loadgroup -m real --junitxml=build/itch-real-rtl-results.xml firmware/tb/unit firmware/tb/system "$@"
 
+# Latency report (audit/16 S1): merge the rows tc_latency_report wrote for each clock profile (`just test`) into
+# build/latency_report.json and .md, and print the table
+[unix]
+latency:
+    PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/latency.py "$HFT_BUILD_DIR"
+
 # Re-run one test with FST tracing; prints the wave file paths.
 [unix]
 waves NAME:
@@ -242,6 +248,11 @@ itch-real *ARGS:
 [windows]
 itch-real-rtl *ARGS:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just itch-real-rtl {{ ARGS }}"
+
+# The latency report in WSL
+[windows]
+latency:
+    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just latency"
 
 # Re-run one test with FST tracing in WSL
 [windows]
