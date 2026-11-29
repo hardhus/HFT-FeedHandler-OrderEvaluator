@@ -1262,10 +1262,46 @@ TX beat (`tx_ts`), a reject (`reject_ts`). The host reads it as `TS_SNAPSHOT` in
 snapshot counters (Counters and snapshot), so a snapshot dates its counters and every ring entry it counts is older
 than its `TS_SNAPSHOT`.
 
+### Latency
+
+End to end, from the frame's first beat (SOF; the cycle that carries it is cycle 1) and from its last beat (EOF; the
+count starts at the edge that takes it). `test_rx_order.tc_latency_report` checks every value exactly, each hop
+against its block's latency above, and writes the rows; `just latency` prints them for every clock profile the tests
+ran (`build/latency_report.md`). Net clock cycles, the same at every clock ratio:
+
+| Output | From EOF | One 'A' in a 100-byte frame (13 beats), from SOF |
+|--------|----------|----------------------------------------------------|
+| Message vector (`moldudp64_rx` `m_msg_valid`) of the packet's last message | payload `tlast` + 1: 2–3 | 16 |
+| ITCH event (`itch_decoder` `m_ev_valid`) | message + 2 | 18 |
+| First TX beat of the order | 12–13 (Order path, Latency) | 26 |
+
+A message earlier in the packet comes out as soon as its last byte has passed: 2 cycles after the beat that holds it
+(`moldudp64_rx`), so for a 46-beat packet of 8 messages the first message vector is at cycle 16 from SOF, 30 cycles
+before EOF. The order always waits for the packet's end (decision 1).
+
+The host path, from the commit to the AXI W beat with `wlast` of the entry. The commit FIFO's crossing pointer steps
+to the packet's first entry 7 net edges after the payload's `tlast` (`event_packer` commits 1 cycle after the
+forwarded packet event, the pointer steps on the next edge), and to an `ORDER_SENT` entry 5 net edges after its first
+TX beat is valid. From that net edge it takes exactly 7 `host_clk` edges, the first of them strictly after it: 2
+synchronizer stages, `empty` falls, `event_ring_writer` pops the word, raises AWVALID and WVALID, and the memory takes
+the 2 beats (`RING_DATA_W` = 512). An entry behind another one in the writer is taken with the last beat ahead of it,
+2 edges later. So the path from EOF lasts (EOF → payload `tlast`) + 7 net cycles + 6 to 7 host cycles, depending on
+the two clocks' phase:
+
+| Profile (net / host) | EOF → packet's first entry `wlast` | EOF → its `ORDER_SENT` `wlast` (writer idle) |
+|----------------------|------------------------------------|----------------------------------------------|
+| 156.25 / 250 MHz | 76.4–85.2 ns | 134.8–142.8 ns |
+| 250 / 156.25 MHz | 70.8–80.4 ns | 109.2–116.4 ns |
+
+The test sweeps the trigger frame's start over every phase of `host_clk` against `net_clk` (at most 8 phases), so
+every phase of the crossing occurs. The TB memory takes every AW and W beat at once. Not measured here, the platform
+and software part: the platform DMA and PCIe write latency and the host's read of the entry.
+
 ### Verification
 
 | What | Where |
 |------|-------|
+| Latency report: SOF and EOF to the message vector, the ITCH event, the first TX beat and both entries' `wlast`, one 'A' at every phase, the 'A' at every byte offset mod 8, 8 messages, no order; exact per hop | `tb/system/test_rx_order.py` (`tc_latency_report`), `just latency` |
 | Every system test runs on `HFT_Core` (receive filter, feed, ITCH, ring, order path, real Nasdaq windows); `tc_reset_seen`: `RESET_SEEN` and the configuration over a mid-run reset, `ts_q` from 0 again, and each domain's reset copies released together on the 4th edge; `tc_ts_snapshot`; `tc_irq_ring` | `tb/system/test_rx_csr.py`, `tb/system/test_rx_order.py` |
 | C++ co-simulation: `HFT_Core` under Verilator driven by `hft::SimDevice` (AXI-Lite master, host memory, RX injector, TX capture), one bring-up and traffic scenario with every expectation from the Python models, the assertions bound | `software/sim/`, `tb/common/cosim_vectors.py`, `just cosim` |
 | 62 mutants of F8 (reset synchronizers, timestamp, `RESET_SEEN`, `TS_SNAPSHOT`, interrupt, ring writer, bus bridge, mailbox register, ring width, and the phase's timing fixes): 60 caught, 2 shown equivalent | audit/15 S9 |
