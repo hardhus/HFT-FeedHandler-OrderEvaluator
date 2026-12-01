@@ -22,7 +22,9 @@ jobs:
       matrix:
         # x86_64 (WSL-like) and arm64 (Raspberry Pi 5-like)
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-    timeout-minutes: 60
+    # Runners vary: the same tests took 34 and 56 min on x64 in one push (2026-12-01); the limit is for a hung
+    # job, never for a slow runner.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 
