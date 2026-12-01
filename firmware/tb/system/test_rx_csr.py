@@ -1157,6 +1157,24 @@ async def tc_rx_csr_random(dut):
     cov.check(Path.cwd())  # the run directory
 
 
+class ActionBag:
+    """The random tests' software actions, drawn from a shuffled bag: the first bag holds one of each kind, every
+    later one each kind `weights` times. Each kind runs within the first len(weights) actions and once in every
+    bag after, so no software bin depends on the seed: drawn one by one, a 5 % resync never came in a whole
+    tc_itch_random run (HFT_SEED=1921044236, jitter)."""
+
+    def __init__(self, rng: random.Random, weights: dict[str, int]) -> None:
+        self.rng, self.weights = rng, weights
+        self.bag = list(weights)
+        rng.shuffle(self.bag)
+
+    def next(self) -> str:
+        if not self.bag:
+            self.bag = [kind for kind, n in self.weights.items() for _ in range(n)]
+            self.rng.shuffle(self.bag)
+        return self.bag.pop()
+
+
 FEED_BINS = [
     *(f"status_{s.name}" for s in MoldStatus), "gap", "partial_dup", "oversize", "synced_now",
     "ab_dup", "ab_b_first", "f2_fcs", "f2_cut", "f2_filter_drop",
@@ -1209,18 +1227,20 @@ async def tc_feed_random(dut):
             cov.hit("snapshot_while_traffic")
 
     done = {"traffic": False}
+    # 40 % snapshots, 25 % FEED commits, 25 % resyncs (30 % of them learn), 10 % NET commits.
+    actions = ActionBag(rng, {"snapshot": 16, "feed": 10, "resync_set": 7, "resync_learn": 3, "net": 4})
 
     async def software():
         while not done["traffic"]:
             for _ in range(rng.randint(100, 800)):
                 await RisingEdge(r.host_clk)
-            x = rng.random()
-            if x < 0.4:
+            act = actions.next()
+            if act == "snapshot":
                 await snapshot()
-            elif x < 0.65:
+            elif act == "feed":
                 await configure_feed(w, next_variant())
-            elif x < 0.9:
-                learn = rng.random() < 0.3
+            elif act.startswith("resync"):
+                learn = act == "resync_learn"
                 e = (sysm.state.expected + rng.randint(-30, 30)) % SEQ_MOD
                 cfg = replace(FEED_ON, resync_learn=int(learn), resync_seq=e)
                 cov.hit("resync_learn" if learn else "resync_set")
@@ -1449,22 +1469,24 @@ async def tc_itch_random(dut):
             cov.hit("snapshot_while_traffic")
 
     done = {"traffic": False}
+    # 25 % snapshots, 25 % FEED commits (ITCH_CTRL), 30 % bitmap writes, 15 % bitmap reads, 5 % resyncs.
+    actions = ActionBag(rng, {"snapshot": 5, "itch_cfg": 5, "sym_write": 6, "sym_read": 3, "resync": 1})
 
     async def software():
         while not done["traffic"]:
             for _ in range(rng.randint(100, 800)):
                 await RisingEdge(r.host_clk)
-            x = rng.random()
-            if x < 0.25:
+            act = actions.next()
+            if act == "snapshot":
                 await snapshot()
-            elif x < 0.5:
+            elif act == "itch_cfg":
                 if not bag:
                     bag.extend(ITCH_VARIANTS)
                     rng.shuffle(bag)
                 current["itch"] = bag.pop()
                 await configure_feed(w, feed(current["itch"]))
                 cov.hit("itch_cfg_commit")
-            elif x < 0.8:
+            elif act == "sym_write":
                 for _ in range(rng.randint(1, 4)):
                     word = rng.choice([0, 1, SYMBOL.entries - 1, rng.randrange(SYMBOL.entries)])
                     data, strb = rng.getrandbits(32), rng.choice([0xF, 0xF, rng.getrandbits(4)])
@@ -1472,7 +1494,7 @@ async def tc_itch_random(dut):
                     sw_bm.write(word, data, strb)
                     if sysm.cur is not None or sysm.out_q:
                         cov.hit("sym_write_in_traffic")
-            elif x < 0.95:
+            elif act == "sym_read":
                 word = rng.randrange(SYMBOL.entries) if rng.random() < 0.5 else rng.choice([0, 1, 2047])
                 assert await w.drv.read(SYMBOL.addr + 4 * word) == (sw_bm.read(word), OKAY), f"SYMBOL word {word}"
                 cov.hit("sym_read")
