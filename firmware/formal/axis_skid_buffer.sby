@@ -1,0 +1,27 @@
+# axis_skid_buffer formal proof (audit/16 S5): sby -f axis_skid_buffer.sby (just formal).
+# prove: k-induction; cover: every cover reached; bmc: a deep base case, used to show real
+# counterexample traces for the mutants (an induction-only failure is not one).
+[tasks]
+prove
+cover
+bmc
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 12
+bmc: mode bmc
+bmc: depth 16
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang --top axis_skid_buffer_formal axis_skid_buffer.sv axis_skid_buffer_formal.sv
+prep -top axis_skid_buffer_formal
+
+[files]
+../rtl/common/axis_skid_buffer.sv
+axis_skid_buffer_formal.sv

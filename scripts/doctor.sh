@@ -66,15 +66,15 @@ else
   info "pyproject.toml not present yet; skipping Python checks"
 fi
 
-# Formal (F9 S5, a timeboxed trial): sby with the yosys-slang front end.
+# Formal (audit/16 S5, just formal): sby with the yosys-slang front end.
 if command -v sby >/dev/null && command -v yosys >/dev/null; then
   if yosys -q -m slang -p 'help read_slang' >/dev/null 2>&1; then
-    info "$(sby --version 2>&1 | head -1), yosys $(yosys -V | awk '{print $2}') with slang (formal trial)"
+    ok "$(sby --version 2>&1 | head -1), yosys $(yosys -V | awk '{print $2}') with slang (just formal)"
   else
-    info "sby present but the yosys slang plugin does not load (formal trial)"
+    bad "sby present but the yosys slang plugin does not load (just formal needs it)"
   fi
 else
-  info "sby/yosys missing (formal trial only)"
+  bad "sby/yosys missing (just formal needs them; run: just setup)"
 fi
 
 if command -v gtkwave >/dev/null; then info "gtkwave available"; fi

@@ -167,6 +167,14 @@ coverage *ARGS:
 coverage-clean:
     find "$HFT_BUILD_DIR/sim" -name coverage.json -path '*/run_*/*' -delete 2>/dev/null || true
 
+# Formal proofs (audit/16 S5): sby + yosys-slang, firmware/formal/*.sby, then every mutant in
+# firmware/formal/mutants.tsv must be caught; `just formal deep` adds the long black-box bmc runs.
+# Logs and traces under build/formal/
+[positional-arguments]
+[unix]
+formal *ARGS:
+    ./scripts/formal.sh "$@"
+
 # Re-run one test with FST tracing; prints the wave file paths.
 [unix]
 waves NAME:
@@ -223,9 +231,9 @@ cosim:
     cmake --build "$out/cmake" -j "$(nproc)"
     ctest --test-dir "$out/cmake" --output-on-failure
 
-# doctor + gen-check + lint + test + cosim + test-long + coverage (the old coverage files deleted first)
+# doctor + gen-check + lint + formal + test + cosim + test-long + coverage (the old coverage files deleted first)
 [unix]
-ci: doctor gen-check lint coverage-clean test cosim test-long (coverage "--strict")
+ci: doctor gen-check lint formal coverage-clean test cosim test-long (coverage "--strict")
 
 # ---------- Windows: forward Linux recipes to WSL ----------
 
@@ -289,6 +297,11 @@ coverage *ARGS:
 coverage-clean:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just coverage-clean"
 
+# The formal proofs in WSL
+[windows]
+formal *ARGS:
+    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just formal {{ ARGS }}"
+
 # Re-run one test with FST tracing in WSL
 [windows]
 waves NAME:
@@ -314,7 +327,7 @@ gen-check:
 cosim:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just cosim"
 
-# doctor + gen-check + lint + test + cosim + test-long + coverage in WSL
+# doctor + gen-check + lint + formal + test + cosim + test-long + coverage in WSL
 [windows]
 ci:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just ci"

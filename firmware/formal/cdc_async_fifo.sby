@@ -1,0 +1,90 @@
+# cdc_async_fifo formal (audit/16 S5): sby -f cdc_async_fifo.sby (just formal). Two free clocks (multiclock).
+# Builds: mbox = COMMIT=0 WR_COUNT=1 (order mailbox), ring = COMMIT=1 WR_COUNT=0 (ring FIFO).
+#   prove_*: k-induction after one long reset; cover_*: every cover reached;
+#   powerup_*: from any power-up state a long reset reaches the settled state (k-induction);
+#   powerup_reach: that reset sequence is reachable;
+#   prove_rt_*, cover_rt_*: the same with rst free after the release (pulses at any time, also during a
+#   reset handshake);
+#   rt_*, rt_cover_*: rst free, words tagged with serial numbers (bmc, a black-box cross-check);
+#   bmc_*: a deep base case, used to show real counterexample traces for the mutants.
+[tasks]
+prove_mbox m
+prove_ring r
+prove_rt_mbox m_prt
+prove_rt_ring r_prt
+cover_rt_mbox m_prt
+cover_rt_ring r_prt
+cover_mbox m
+cover_ring r
+powerup_mbox m_pu
+powerup_ring r_pu
+powerup_reach m_pu
+rt_mbox m_rt
+rt_ring r_rt
+rt_cover_mbox m_rt
+rt_cover_ring r_rt
+bmc_mbox m
+bmc_ring r
+bmc_rt_mbox m_prt
+bmc_rt_ring r_prt
+
+[options]
+multiclock on
+prove_mbox: mode prove
+prove_ring: mode prove
+prove_mbox: depth 8
+prove_ring: depth 8
+prove_rt_mbox: mode prove
+prove_rt_ring: mode prove
+prove_rt_mbox: depth 8
+prove_rt_ring: depth 8
+cover_rt_mbox: mode cover
+cover_rt_ring: mode cover
+cover_rt_mbox: depth 90
+cover_rt_ring: depth 90
+cover_mbox: mode cover
+cover_ring: mode cover
+cover_mbox: depth 90
+cover_ring: depth 90
+powerup_mbox: mode prove
+powerup_ring: mode prove
+powerup_mbox: depth 8
+powerup_ring: depth 8
+powerup_reach: mode cover
+powerup_reach: depth 64
+rt_mbox: mode bmc
+rt_ring: mode bmc
+rt_mbox: depth 70
+rt_ring: depth 70
+rt_cover_mbox: mode cover
+rt_cover_ring: mode cover
+rt_cover_mbox: depth 90
+rt_cover_ring: depth 90
+bmc_mbox: mode bmc
+bmc_ring: mode bmc
+bmc_mbox: depth 60
+bmc_ring: depth 60
+bmc_rt_mbox: mode bmc
+bmc_rt_ring: mode bmc
+bmc_rt_mbox: depth 60
+bmc_rt_ring: depth 60
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+m: read_slang --top cdc_async_fifo_formal -G COMMIT=0 -G WR_COUNT=1 sync_bit.sv cdc_async_fifo.sv cdc_async_fifo_formal.sv
+r: read_slang --top cdc_async_fifo_formal -G COMMIT=1 -G WR_COUNT=0 sync_bit.sv cdc_async_fifo.sv cdc_async_fifo_formal.sv
+m_pu: read_slang --top cdc_async_fifo_formal -G COMMIT=0 -G WR_COUNT=1 -G POWERUP=1 sync_bit.sv cdc_async_fifo.sv cdc_async_fifo_formal.sv
+r_pu: read_slang --top cdc_async_fifo_formal -G COMMIT=1 -G WR_COUNT=0 -G POWERUP=1 sync_bit.sv cdc_async_fifo.sv cdc_async_fifo_formal.sv
+m_rt: read_slang --top cdc_async_fifo_formal -G COMMIT=0 -G WR_COUNT=1 -G RUNTIME_RST=1 -G TAGS=1 sync_bit.sv cdc_async_fifo.sv cdc_async_fifo_formal.sv
+r_rt: read_slang --top cdc_async_fifo_formal -G COMMIT=1 -G WR_COUNT=0 -G RUNTIME_RST=1 -G TAGS=1 sync_bit.sv cdc_async_fifo.sv cdc_async_fifo_formal.sv
+m_prt: read_slang --top cdc_async_fifo_formal -G COMMIT=0 -G WR_COUNT=1 -G RUNTIME_RST=1 sync_bit.sv cdc_async_fifo.sv cdc_async_fifo_formal.sv
+r_prt: read_slang --top cdc_async_fifo_formal -G COMMIT=1 -G WR_COUNT=0 -G RUNTIME_RST=1 sync_bit.sv cdc_async_fifo.sv cdc_async_fifo_formal.sv
+prep -top cdc_async_fifo_formal
+
+[files]
+../rtl/common/sync_bit.sv
+../rtl/common/cdc_async_fifo.sv
+cdc_async_fifo_formal.sv

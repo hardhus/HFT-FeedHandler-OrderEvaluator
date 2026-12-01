@@ -1,0 +1,19 @@
+# Formal mutants (audit/16 S5), checked by `just formal`: each must make its task fail with a counterexample.
+# Columns (tab-separated): name, sby file, task, RTL file in rtl/common, sed script, what it breaks.
+# A sed that no longer changes the file fails too (the RTL moved on: update the mutant).
+skid_no_hold	axis_skid_buffer	bmc	axis_skid_buffer.sv	s/skid_q <= s_bus;/skid_q <= skid_q;/	the skid register does not take the beat
+skid_out_skips_skid	axis_skid_buffer	bmc	axis_skid_buffer.sv	s/out_q <= skid_valid_q ? skid_q : s_bus;/out_q <= s_bus;/	the output takes the input over the skid beat
+skid_valid_lost	axis_skid_buffer	bmc	axis_skid_buffer.sv	s/skid_valid_q <= 1'b1;/skid_valid_q <= 1'b0;/	a stalled beat is not marked held
+skid_no_hold_on_stall	axis_skid_buffer	bmc	axis_skid_buffer.sv	s/assign out_ready     = m_axis_tready || !out_valid_q;/assign out_ready     = 1'b1;/	the output moves while stalled
+skid_ready_comb	axis_skid_buffer	bmc	axis_skid_buffer.sv	s/assign s_axis_tready = !skid_valid_q;/assign s_axis_tready = !skid_valid_q \&\& m_axis_tready;/	s_axis_tready from m_axis_tready (full rate lost)
+fifo_gray_binary	cdc_async_fifo	bmc_mbox	cdc_async_fifo.sv	s/assign wgray_next  = wbin_next ^ (wbin_next >> 1);/assign wgray_next  = wbin_next;/;s/assign rgray_next = rbin_next ^ (rbin_next >> 1);/assign rgray_next = rbin_next;/;s/full    <= wgray_next == {~rgray_s\[N:N-1\], rgray_s\[N-2:0\]};/full    <= wgray_next == {~rgray_s[N], rgray_s[N-1:0]};/	binary pointers cross (work without metastability)
+fifo_full_never	cdc_async_fifo	bmc_mbox	cdc_async_fifo.sv	s/full    <= wgray_next == {~rgray_s\[N:N-1\], rgray_s\[N-2:0\]};/full    <= 1'b0;/	full never rises
+fifo_read_on_empty	cdc_async_fifo	bmc_mbox	cdc_async_fifo.sv	s/assign rd_fire    = rd_en \&\& !empty \&\& !rd_rst_busy;/assign rd_fire    = rd_en \&\& !rd_rst_busy;/	a read pops while empty
+fifo_write_wrong_slot	cdc_async_fifo	bmc_mbox	cdc_async_fifo.sv	s/mem\[wbin_q\[N-1:0\]\] <= din;/mem[wbin_next[N-1:0]] <= din;/	a word goes to the next slot
+fifo_write_while_busy	cdc_async_fifo	bmc_rt_mbox	cdc_async_fifo.sv	s/assign wr_fire     = wr_en \&\& !full \&\& !wr_rst_busy \&\& !rst;/assign wr_fire     = wr_en \&\& !full \&\& !rst;/	writes taken during the reset handshake
+fifo_count_late	cdc_async_fifo	bmc_mbox	cdc_async_fifo.sv	s/count_q <= wbin_next - rbin_s;/count_q <= wbin_q - rbin_s;/	wr_count misses the write of its own edge
+fifo_reset_no_wait_mbox	cdc_async_fifo	bmc_rt_mbox	cdc_async_fifo.sv	s/end else if ((rst || rst_pend_q) \&\& !ack_s) begin/end else if (rst || rst_pend_q) begin/	a reset in a handshake's tail starts at once (the audit/16 S5 bug)
+fifo_reset_no_wait_ring	cdc_async_fifo	bmc_rt_ring	cdc_async_fifo.sv	s/end else if ((rst || rst_pend_q) \&\& !ack_s) begin/end else if (rst || rst_pend_q) begin/	the same, COMMIT=1
+fifo_commit_ignored	cdc_async_fifo	bmc_ring	cdc_async_fifo.sv	s/assign vbin_next = vbin_q + (N + 1)'(vbin_q != cbin_q);/assign vbin_next = vbin_q + (N + 1)'(vbin_q != wbin_q);/	uncommitted words become visible
+fifo_rollback_ignored	cdc_async_fifo	bmc_ring	cdc_async_fifo.sv	s/assign wbin_next   = rollback_ok ? cbin_q : wbin_q + (N + 1)'(wr_fire);/assign wbin_next   = wbin_q + (N + 1)'(wr_fire);/	a rollback keeps the words
+fifo_commit_jumps	cdc_async_fifo	bmc_ring	cdc_async_fifo.sv	s/assign vbin_next = vbin_q + (N + 1)'(vbin_q != cbin_q);/assign vbin_next = cbin_q;/	the crossing pointer jumps to the commit (works without metastability)
