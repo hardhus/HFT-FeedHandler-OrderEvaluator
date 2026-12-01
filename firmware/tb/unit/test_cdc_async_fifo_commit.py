@@ -11,7 +11,7 @@ from cocotb.utils import get_sim_time
 from common.clocks import PROFILES, profile
 from common.runner import run_cocotb
 from common.scoreboard import Scoreboard
-from test_cdc_async_fifo import SYNC_STAGES, WIDTH, depth, jitter, reader, start, wait_not_busy
+from test_cdc_async_fifo import SYNC_STAGES, WIDTH, depth, jitter, reader, reset_storm, start, wait_not_busy
 
 RUNTIME_PARAMS = ("ratio",)
 
@@ -367,6 +367,20 @@ async def tc_throughput(dut):
     rate = n * max(wr_ps, rd_ps) / elapsed
     dut._log.info(f"throughput: depth {depth()}, unit {unit}, {rate:.3f} of the slower side's word rate")
     assert rate >= 0.95, f"throughput {rate:.3f} of the slower side's rate"
+
+
+@cocotb.test(timeout_time=50, timeout_unit="ms")
+async def tc_reset_storm(dut):
+    """Reset pulses at any time, also during a reset handshake, while units are committed and rolled back
+    (reset_storm): only committed words arrive, in order, dropped only by a reset or a rollback; afterwards
+    the FIFO is empty and plain units run clean."""
+    await begin(dut)
+    await reset_storm(dut, commit=True)
+    await stays_empty(dut)
+    sb = Scoreboard("post-storm")
+    data = words(depth())
+    await Combine(cocotb.start_soon(send(dut, data, "commit", sb)), cocotb.start_soon(reader(dut, sb, len(data))))
+    sb.check_empty()
 
 
 # (DEPTH_LOG2, WIDTH, SYNC_STAGES): the minimum depth, the longest round trip the contract covers, and

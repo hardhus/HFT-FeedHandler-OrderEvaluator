@@ -6,9 +6,11 @@
 //                This needs a FIFO deeper than the pointer round trip, hence DEPTH_LOG2 >= 4 (as XPM);
 //                a 4-word FIFO measured only 0.43..0.68 and is not allowed.
 // Reset        : rst is synchronous to wr_clk. After power-up hold it for at least
-//                2*SYNC_STAGES+2 cycles of the slower clock; later a 1-cycle pulse is enough.
-//                While wr_rst_busy / rd_rst_busy are high, writes / reads are ignored and
-//                pulse overflow / underflow (audit 08 §2.2).
+//                2*SYNC_STAGES+2 cycles of the slower clock; later a 1-cycle pulse is enough, at any
+//                time: one during a reset handshake (busy high) waits for it to finish, then runs a
+//                whole one of its own. While wr_rst_busy / rd_rst_busy are high, writes / reads are
+//                ignored and pulse overflow / underflow (audit 08 §2.2). IMPL="xpm" follows XPM's rule
+//                instead (UG953): no new rst until both busy flags are low.
 // Commit       : COMMIT=1 (portable only): the reader sees a word only after wr_commit. wr_commit keeps
 //                every word written so far, one written in the same cycle included; wr_rollback
 //                drops every word written since the last commit, one written in the same cycle
@@ -94,7 +96,7 @@ module cdc_async_fifo #(
     logic [N:0] wbin_q, wgray_q, wbin_next, wgray_next, rgray_s;
     logic [N:0] rbin_q, rgray_q, rbin_next, rgray_next, wgray_s;
     logic wr_fire, rd_fire;
-    logic rst_req_q, ack_s, req_s, ack_q;
+    logic rst_req_q, rst_pend_q, wr_clr, ack_s, req_s, ack_q;
     // COMMIT=1: commit point (cbin_q) and the pointer that walks to it and crosses to the read side.
     logic [N:0] cbin_q, vbin_q, vgray_q, vbin_next, wcross;
     logic commit_ok, rollback_ok;
@@ -103,13 +105,24 @@ module cdc_async_fifo #(
     (* ram_style = "distributed", hft_cdc_data = "TRUE" *) logic [WIDTH-1:0] mem[2**N];
 
     // ---- reset handshake: wr side requests, rd side resets and acknowledges ----
+    // Four phases, like cdc_handshake: a request starts only once the previous one's ack has dropped
+    // (ack_s low with rst_req_q low means the whole req/ack chain is 0), so the next ack_s is this
+    // request's. A reset that comes while that ack is still high waits in rst_pend_q; started at once,
+    // the old ack would end it after one cycle and the read side could miss it (formal, audit/16 S5).
     always_ff @(posedge wr_clk) begin
-      if (rst) begin
-        rst_req_q <= 1'b1;
-      end else if (ack_s) begin
-        rst_req_q <= 1'b0;
+      if (rst_req_q) begin
+        rst_pend_q <= 1'b0;  // a pulse now joins this request: the read side stays in reset past it
+        if (!rst && ack_s) begin
+          rst_req_q <= 1'b0;
+        end
+      end else if ((rst || rst_pend_q) && !ack_s) begin
+        rst_req_q  <= 1'b1;
+        rst_pend_q <= 1'b0;
+      end else if (rst) begin
+        rst_pend_q <= 1'b1;
       end
     end
+    assign wr_clr = rst_req_q || rst_pend_q;  // write side held clear
 
     sync_bit #(
         .STAGES(SYNC_STAGES)
@@ -131,7 +144,7 @@ module cdc_async_fifo #(
         .q  (ack_s)
     );
 
-    assign wr_rst_busy = rst_req_q || ack_s;
+    assign wr_rst_busy = wr_clr || ack_s;
     assign rd_rst_busy = req_s || ack_q;
 
     // ---- write side ----
@@ -143,7 +156,7 @@ module cdc_async_fifo #(
     assign wgray_next  = wbin_next ^ (wbin_next >> 1);
 
     always_ff @(posedge wr_clk) begin
-      if (rst_req_q) begin
+      if (wr_clr) begin
         wbin_q  <= '0;
         wgray_q <= '0;
         full    <= 1'b1;  // like XPM FULL_RESET_VALUE=1: no writes during reset
@@ -167,7 +180,7 @@ module cdc_async_fifo #(
 
       // Same edge and pointers as full; while busy (writes are ignored) it reads as full.
       always_ff @(posedge wr_clk) begin
-        if (rst_req_q) begin
+        if (wr_clr) begin
           count_q <= (N + 1)'(2 ** N);
         end else begin
           count_q <= wbin_next - rbin_s;
@@ -182,7 +195,7 @@ module cdc_async_fifo #(
     assign wcross    = COMMIT ? vgray_q : wgray_q;
 
     always_ff @(posedge wr_clk) begin
-      if (rst_req_q) begin
+      if (wr_clr) begin
         cbin_q  <= '0;
         vbin_q  <= '0;
         vgray_q <= '0;

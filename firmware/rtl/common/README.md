@@ -43,8 +43,10 @@ combinational from `m_axis_tready`; in `axis_skid_buffer` it comes straight from
 
 - **FWFT only.** `dout` is valid whenever `empty` is low, and `rd_en` pops it (`valid = !empty`, `ready = rd_en`).
 - **Reset.** `rst` is synchronous to `wr_clk`. After power-up, hold it for at least `2*SYNC_STAGES+2` cycles of the
-  slower clock; later a 1-cycle pulse is enough. The reset travels to the read side and back, and `wr_rst_busy` /
-  `rd_rst_busy` stay high until both sides are clean.
+  slower clock; later a 1-cycle pulse is enough, at any time. The reset travels to the read side and back, and
+  `wr_rst_busy` / `rd_rst_busy` stay high until both sides are clean. A pulse during that handshake waits for it to
+  finish and then runs a whole one of its own (four phases, like `cdc_handshake`). `IMPL="xpm"` follows XPM's rule
+  instead (UG953): no new `rst` until both busy flags are low.
 - **Busy and errors.** While a busy flag is high, writes/reads are ignored. Every ignored request (busy, `full` or
   `empty`) produces one `overflow` / `underflow` pulse, so nothing is lost silently.
 - **Storage.** The portable version uses an async-read array that maps to LUTRAM (`ram_style = "distributed"`).

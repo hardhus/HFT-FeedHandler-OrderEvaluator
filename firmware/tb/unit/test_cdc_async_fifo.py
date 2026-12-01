@@ -322,6 +322,143 @@ async def tc_reset_mid_traffic(dut):
     await traffic(dut, 300, 0.7, 0.7, "post-reset")  # a stale word would break the order
 
 
+async def reset_storm(dut, commit: bool, pulses_n: int = 1000) -> None:
+    """Traffic under reset pulses of 1..3 wr cycles at any time, many in the tail of a reset handshake (the
+    request already dropped, the previous ack still high): such a pulse must wait for that ack and then run
+    a whole handshake of its own. Started at once, the old ack ended it after one cycle, the read side could
+    miss it and read words that were never written (formal, audit/16 S5). Each word is its serial number:
+    every read is a written (with commit: committed) word, later than the read before it, and the next one
+    unless the words between were dropped by a reset or a rollback (then it is the first word after it).
+    With commit the writer sends units of 1..depth words ending in a commit or a rollback."""
+    g = dut.g_portable
+    rng = random.Random(random.getrandbits(32))
+    st = {"serial": 0, "committed": 0, "reads": 0, "jumps": 0, "tail": 0, "stop": False}
+    ep_start = {0}
+
+    async def monitor() -> None:
+        """At each wr edge, from the inputs the drivers set at the falling edge: the serial, commit and
+        epoch bookkeeping (a clear drops every unread word; a rollback the uncommitted ones)."""
+        while True:
+            await FallingEdge(dut.wr_clk)
+            await ReadOnly()
+            fire = bool(g.wr_fire.value)
+            clr = bool(g.wr_clr.value)
+            rollback = commit and bool(dut.wr_rollback.value)
+            do_commit = commit and bool(dut.wr_commit.value)
+            await RisingEdge(dut.wr_clk)
+            nxt = st["serial"] + fire
+            if clr:
+                ep_start.add(st["serial"])
+                st["committed"] = st["serial"]
+            elif rollback:
+                ep_start.add(nxt)
+            elif do_commit:
+                st["committed"] = nxt
+            st["serial"] = nxt
+
+    async def writer() -> None:
+        left = 0
+        while not st["stop"]:
+            await FallingEdge(dut.wr_clk)
+            dut.wr_commit.value = 0
+            dut.wr_rollback.value = 0
+            if commit and left == 0:
+                left = rng.randint(1, depth())
+            if not dut.full.value and not dut.wr_rst_busy.value and rng.random() < 0.7:
+                dut.wr_en.value = 1
+                dut.din.value = st["serial"]
+                left -= 1
+                if commit and left == 0:
+                    end = rng.choice(("wr_commit", "wr_commit", "wr_rollback"))
+                    getattr(dut, end).value = 1
+            else:
+                dut.wr_en.value = 0
+        await FallingEdge(dut.wr_clk)
+        dut.wr_en.value = 0
+        dut.wr_commit.value = 0
+        dut.wr_rollback.value = 0
+
+    async def reader() -> None:
+        """empty and rd_rst_busy are registered: at the falling edge they hold until the next rising one, so
+        rd_en set here pops exactly when both are low. rd_en is also set while busy (rejected reads)."""
+        last = None
+        while not st["stop"]:
+            await FallingEdge(dut.rd_clk)
+            if rng.random() >= 0.7:
+                dut.rd_en.value = 0
+                continue
+            dut.rd_en.value = 1
+            if dut.empty.value or dut.rd_rst_busy.value:
+                continue
+            tag = int(dut.dout.value)
+            limit = st["committed"] if commit else st["serial"]
+            assert tag < limit, f"read word {tag}: never written{' or committed' if commit else ''} (next {limit})"
+            if last is not None:
+                assert tag > last, f"read word {tag} after {last}: out of order or twice"
+                if tag != last + 1:
+                    assert tag in ep_start, f"words {last + 1}..{tag - 1} lost without a reset or a rollback"
+                    st["jumps"] += 1
+            else:
+                assert tag == 0 or tag in ep_start, f"first read {tag} skipped words"
+            last = tag
+            st["reads"] += 1
+        await FallingEdge(dut.rd_clk)
+        dut.rd_en.value = 0
+
+    async def pulser() -> None:
+        for _ in range(pulses_n):
+            mode = rng.choice(("random", "tail", "tail", "after", "after"))
+            # "tail" right away: the previous pulse's handshake is still running; "after" often right away too
+            # (a tail pulse, a write as busy drops, then a pulse: the sequence formal found); else traffic
+            wait = 0 if mode == "tail" or (mode == "after" and rng.random() < 0.5) else rng.randint(0, 150)
+            for _ in range(wait):
+                await FallingEdge(dut.wr_clk)
+            if mode != "random":
+                # registered state after a wr edge holds until the next one: rst set at the falling edge in
+                # between is sampled in exactly that state. A tail pulse comes 0..3 edges into the tail (while it
+                # lasts): fixed clock ratios would otherwise always put it at the same phase to the rd clock.
+                skip = rng.randint(0, 3)
+                for _ in range(200):
+                    await RisingEdge(dut.wr_clk)
+                    await ReadOnly()
+                    tail = not g.rst_req_q.value and g.ack_s.value
+                    if mode == "tail" and tail and skip:
+                        skip -= 1
+                        continue
+                    if (mode == "tail" and tail) or (mode == "after" and not dut.wr_rst_busy.value):
+                        break
+            await FallingEdge(dut.wr_clk)
+            st["tail"] += bool(not g.rst_req_q.value and g.ack_s.value)
+            dut.rst.value = 1
+            for _ in range(1 if mode != "random" else rng.choice((1, 1, 2, 3))):
+                await FallingEdge(dut.wr_clk)
+            dut.rst.value = 0
+        st["stop"] = True
+
+    cocotb.start_soon(monitor())
+    tasks = [cocotb.start_soon(c()) for c in (writer, reader, pulser)]
+    await Combine(*tasks)
+    dut.rd_en.value = 0
+    await wait_not_busy(dut)
+    dut._log.info(f"reset storm: {pulses_n} pulses ({st['tail']} in a handshake's tail), {st['reads']} reads, "
+                  f"{st['jumps']} over dropped words")  # fmt: skip
+    assert st["tail"] >= pulses_n // 5, f"only {st['tail']} pulses in a handshake's tail"
+    assert st["reads"] >= 100 and st["jumps"] >= 1, (st["reads"], st["jumps"])
+
+
+@cocotb.test(timeout_time=50, timeout_unit="ms")  # a broken DUT must fail, not hang
+async def tc_reset_storm(dut):
+    """Reset pulses at any time, also during a reset handshake (reset_storm); afterwards the FIFO is empty
+    and plain traffic runs clean (a stale word would break its order)."""
+    await start(dut)
+    await reset_storm(dut, commit=False)
+    for _ in range(SYNC_STAGES + 3):
+        await RisingEdge(dut.rd_clk)
+    await ReadOnly()
+    assert dut.empty.value, "FIFO not empty after the storm"
+    await traffic(dut, 300, 0.7, 0.7, "post-storm")
+
+
 @cocotb.test(timeout_time=5, timeout_unit="ms")  # a broken DUT must fail, not hang
 async def tc_gray_one_bit_step(dut):
     """Gray pointers change by exactly one bit per step, wrap included."""
