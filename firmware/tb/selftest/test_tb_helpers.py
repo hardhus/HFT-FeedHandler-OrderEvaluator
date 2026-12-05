@@ -299,6 +299,23 @@ def test_line_rate_verdict():
             line_rate.verdict(peak)
 
 
+@pytest.mark.parametrize("ratio", PROFILES)
+def test_line_rate_depth_edge(ratio):
+    """Every profile has depth-edge floods (tc_line_rate_depth_edge): the low phase's peak lies in EDGE_LOW with more
+    entries than the depth, the high phase's in EDGE_HIGH, and only a profile whose capacity meets the 6-byte demand
+    has no high phase."""
+    net_ps, host_ps, _ = PROFILES[ratio]
+    low, high = line_rate.DEPTH_EDGE[ratio]
+    assert (high is None) == (line_rate.capacity(net_ps, host_ps) >= line_rate.unknown_demand())
+    for size, band in ((low, line_rate.EDGE_LOW), (high, line_rate.EDGE_HIGH)):
+        if size is None:
+            continue
+        peak = line_rate.queue_peak(line_rate.flood_sized(random.Random(0), *size), net_ps, host_ps)
+        assert band[0] <= peak <= band[1], (size, peak, band)
+    assert low[0] * low[1] > line_rate.FIFO_DEPTH
+    assert set(line_rate.DEPTH_EDGE) == set(PROFILES)
+
+
 def test_line_rate_sustained_mix():
     """Both sizes in every profile's mix, and fewer small ones where the writer is slow."""
     shares = [line_rate.small_share(line_rate.capacity(6400, h)) for h in (3334, 4000, 6400, 8000)]

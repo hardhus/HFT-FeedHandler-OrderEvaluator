@@ -2172,21 +2172,59 @@ async def tc_line_rate_overload(dut):
     for name, flood in (("6-byte unknown", line_rate.flood_unknown), ("12-byte valid", line_rate.flood_small)):
         packets = flood(rng, line_packets())
         peak = line_rate.queue_peak(packets, net_ps, host_ps)
-        drops = line_rate.verdict(peak)
-        flags, first, pending = len(sysm.ring_flags), sysm.ring_read, sysm.ring_pending
-        seq, d = await line_rate_phase(dut, w, sysm, host, seq, packets, name)
-        check_line_rate(name, d, packets, drops)
-        # A drop's flag goes on the next committed entry: one of the last flood's drops may flag this flood's first
-        # entry, and one of this flood's may still wait for the next (the model's pending flag).
-        new = sysm.ring_flags[flags:]
-        if drops:
-            assert new[int(pending) :] or sysm.ring_pending, f"{name}: packets dropped, no overflow_before"
-        else:
-            assert new == ([first] if pending else []), f"{name}: overflow_before on {new}, no drop in this flood"
-        verdicts[name] = (round(peak, 1), d["RING_DROP_PKTS"])
+        seq, dropped = await flood_phase(dut, w, sysm, host, seq, packets, name, line_rate.verdict(peak))
+        verdicts[name] = (round(peak, 1), dropped)
     assert not sysm.ring_orders, "no order entries (no rules, no mailbox)"
     dut._log.info(f"overload at capacity {line_rate.capacity(net_ps, host_ps):.3f}/net cycle: "
                   f"(queue peak, packets dropped) {verdicts}")  # fmt: skip
+    w.feed.check_done()
+
+
+async def flood_phase(dut, w: Wrap, sysm: System, host: RingHost, seq: int, packets: list[list[bytes]], name: str,
+                      drops: bool) -> tuple[int, int]:  # fmt: skip
+    """One flood (line_rate_phase, check_line_rate) and its overflow_before flags. Returns the next sequence number
+    and the packets dropped."""
+    flags, first, pending = len(sysm.ring_flags), sysm.ring_read, sysm.ring_pending
+    seq, d = await line_rate_phase(dut, w, sysm, host, seq, packets, name)
+    check_line_rate(name, d, packets, drops)
+    # A drop's flag goes on the next committed entry: one of the last flood's drops may flag this flood's first
+    # entry, and one of this flood's may still wait for the next (the model's pending flag).
+    new = sysm.ring_flags[flags:]
+    if drops:
+        assert new[int(pending) :] or sysm.ring_pending, f"{name}: packets dropped, no overflow_before"
+    else:
+        assert new == ([first] if pending else []), f"{name}: overflow_before on {new}, no drop in this flood"
+    return seq, d["RING_DROP_PKTS"]
+
+
+@cocotb.test(timeout_time=500, timeout_unit="ms")  # a broken DUT must fail, not hang
+async def tc_line_rate_depth_edge(dut):
+    """The commit FIFO's depth (audit/16 S7): 6-byte floods sized per profile (line_rate.DEPTH_EDGE) so the queue
+    model's peak lies just below the depth (EDGE_LOW: nothing may drop, more entries than the depth sent) and well
+    above it (EDGE_HIGH: a packet must drop). A FIFO of half or twice the depth, or a writer slower than the model's
+    capacity, breaks one of them; the other floods' peaks are far from the depth. No high phase where the capacity
+    meets the 6-byte demand (h300). Checked as the overload floods are."""
+    ratio = os.environ["RATIO"]
+    net_ps, host_ps, _ = profile()
+    low, high = line_rate.DEPTH_EDGE[ratio]
+    assert (high is None) == (line_rate.capacity(net_ps, host_ps) >= line_rate.unknown_demand()), (ratio, high)
+    w, sysm, host = await ring_system(dut, LINE_RING_LOG2)
+    sysm.keep = False
+    rng = random.Random(random.getrandbits(32))
+    seq, peaks = 1000, {}
+    for name, size, band, drops in (("low", low, line_rate.EDGE_LOW, False), ("high", high, line_rate.EDGE_HIGH, True)):
+        if size is None:
+            continue
+        packets = line_rate.flood_sized(rng, *size)
+        peak = line_rate.queue_peak(packets, net_ps, host_ps)
+        assert band[0] <= peak <= band[1], f"{name}: {size} gives queue peak {peak:.1f}, out of {band}"
+        assert line_rate.verdict(peak) == drops
+        assert drops or size[0] * size[1] > line_rate.FIFO_DEPTH, f"{name}: {size} sends no more than the depth"
+        seq, dropped = await flood_phase(dut, w, sysm, host, seq, packets, f"depth edge {name}", drops)
+        peaks[name] = (round(peak, 1), dropped)
+    assert not sysm.ring_orders, "no order entries (no rules, no mailbox)"
+    dut._log.info(f"depth edge at capacity {line_rate.capacity(net_ps, host_ps):.3f}/net cycle: "
+                  f"(queue peak, packets dropped) {peaks}")  # fmt: skip
     w.feed.check_done()
 
 
@@ -2195,7 +2233,7 @@ LONG_TESTS = ("tc_rx_csr_random", "tc_feed_random", "tc_itch_random")
 
 
 REAL_TESTS = ("tc_real_itch",)  # marker real: needs the downloaded data
-LINE_TESTS = ("tc_line_rate_sustained", "tc_line_rate_overload")  # group line_rate
+LINE_TESTS = ("tc_line_rate_sustained", "tc_line_rate_overload", "tc_line_rate_depth_edge")  # group line_rate
 
 
 def directed_tests() -> list[str]:

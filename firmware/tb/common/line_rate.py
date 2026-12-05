@@ -140,6 +140,36 @@ def flood_small(rng: random.Random, n_packets: int) -> list[list[bytes]]:
     return flood(rng, n_packets, lambda r: itch_msg(r, r.choice(SMALL)))
 
 
+def flood_sized(rng: random.Random, n_packets: int, n_msgs: int) -> list[list[bytes]]:
+    """n_packets packets of n_msgs 6-byte messages of unknown types each."""
+    return [[unknown_msg(rng) for _ in range(n_msgs)] for _ in range(n_packets)]
+
+
+def unknown_demand() -> float:
+    """Entries per net cycle a back-to-back flood of full 6-byte packets asks for."""
+    msgs = flood_unknown(random.Random(0), 1)[0]
+    return len(msgs) / frame_beats(msgs)
+
+
+# The depth edge (audit/16 S7): two floods that take the queue model's peak to either side of FIFO_DEPTH, so a FIFO
+# of another depth breaks a verdict. The low phase must not drop, yet a FIFO of half the depth must, and it sends more
+# than FIFO_DEPTH entries, so a slower writer fills the FIFO too. The high phase must drop, yet a FIFO of twice the
+# depth must not. The low band's ceiling 220 keeps ALLOW and the jitter profile's drift (+/-20 % per half period, about 2
+# entries over a flood) below 256. A profile whose capacity meets the 6-byte demand has no high phase (h300: the
+# peak stops at 184).
+EDGE_LOW = (160, 220)
+EDGE_HIGH = (300, 460)
+# profile -> (packets, messages per packet) of the low and the high phase, searched with queue_peak
+DEPTH_EDGE: dict[str, tuple[tuple[int, int], tuple[int, int] | None]] = {
+    "same": ((10, 45), (3, 181)),
+    "net2host": ((11, 90), (5, 181)),
+    "host2net": ((11, 30), (2, 181)),
+    "jitter": ((11, 90), (5, 181)),
+    "h125": ((8, 45), (3, 150)),
+    "h300": ((12, 181), None),
+}
+
+
 def small_share(cap: float, target: float = 0.8, most: float = 0.75) -> float:
     """The share of 12-byte messages in the sustained mix, so that the payload alone (headers ignored, the safe side)
     asks at most target * cap entries per net cycle; at most `most`, so the mix always holds both sizes."""
