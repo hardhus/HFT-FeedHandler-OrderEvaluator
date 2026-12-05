@@ -3,6 +3,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 source tools.env
+source software/deps.env
 fail=0
 ok()   { printf '\e[32mPASS\e[0m %s\n' "$*"; }
 bad()  { printf '\e[31mFAIL\e[0m %s\n' "$*"; fail=1; }
@@ -45,6 +46,13 @@ if command -v g++ >/dev/null; then
   else
     bad "g++ $(g++ -dumpfullversion) lacks a C++23 feature the host side uses: $(grep -m1 -o 'error: .*' <<<"$err")"
   fi
+fi
+# GoogleTest source tree for the C++ tests (software/deps.env), unpacked by `just setup`.
+gtv=$(cat .tools/googletest/.hft-version 2>/dev/null)
+if [[ "$gtv" == "$GOOGLETEST_VERSION" && -f .tools/googletest/CMakeLists.txt ]]; then
+  ok "googletest $gtv (.tools/googletest)"
+else
+  bad "googletest ${gtv:-missing}, want $GOOGLETEST_VERSION (run: just setup)"
 fi
 
 if [[ -f pyproject.toml ]]; then

@@ -12,9 +12,11 @@ The project runs in simulation only; no FPGA board is required. Every command go
 | Raspberry Pi 5 (64-bit Pi OS) | Second Linux target (arm64); later the isolated-core host for C++ | Same flow as WSL |
 | Any other x86_64/arm64 Debian or Ubuntu | Same flow as WSL | |
 
-Pinned tool versions live in [`tools.env`](../tools.env), and Python dependencies in `pyproject.toml` and `uv.lock`.
-Everything is installed inside the repo (`.tools/`, `.venv/`), and nothing is installed system-wide except a few apt
-packages.
+Pinned tool versions live in [`tools.env`](../tools.env), the C++ side's libraries (GoogleTest) in
+[`software/deps.env`](../software/deps.env), and Python dependencies in `pyproject.toml` and `uv.lock`. The two
+`.env` files are separate on purpose: `tools.env` enters every simulation build's hash (see below), and a C++ library
+bump must not rebuild the RTL tests. Everything is installed inside the repo (`.tools/`, `.venv/`), and nothing is
+installed system-wide except a few apt packages.
 
 ## Setup
 

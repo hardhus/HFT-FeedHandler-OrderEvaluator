@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Idempotent Linux setup: apt prerequisites, pinned OSS CAD Suite + Verible, Python env.
+# Idempotent Linux setup: apt prerequisites, pinned OSS CAD Suite + Verible, GoogleTest (C++), Python env.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 source tools.env
+source software/deps.env
 
 case "$(uname -m)" in
   x86_64)
@@ -41,7 +42,7 @@ fetch_tool() {
   local got
   got=$(sha256sum "$tgz" | cut -d' ' -f1)
   if [[ -z "$sha" ]]; then
-    echo "NOTE: no pinned sha256 for ${url##*/}; got $got (record it in tools.env)"
+    echo "NOTE: no pinned sha256 for ${url##*/}; got $got (record it in tools.env or software/deps.env)"
   elif [[ "$sha" != "$got" ]]; then
     echo "SHA256 mismatch for ${url##*/}: expected $sha, got $got"; exit 1
   fi
@@ -55,6 +56,8 @@ fetch_tool() {
 #    OSS CAD Suite 'environment' script is NOT sourced (its Python would shadow uv's).
 fetch_tool oss-cad-suite "$PLAT-$OSS_CAD_SUITE_DATE"   "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/$OSS_CAD_SUITE_DATE/oss-cad-suite-$PLAT-${OSS_CAD_SUITE_DATE//-/}.tgz"   "$OCS_SHA" 1
 fetch_tool verible "$VARCH-$VERIBLE_VERSION"   "https://github.com/chipsalliance/verible/releases/download/$VERIBLE_VERSION/verible-$VERIBLE_VERSION-linux-static-$VARCH.tar.gz"   "$VER_SHA" 1
+# The C++ host side's test library (software/deps.env); the source tree only, CMake builds it.
+fetch_tool googletest "$GOOGLETEST_VERSION"   "https://github.com/google/googletest/releases/download/v$GOOGLETEST_VERSION/googletest-$GOOGLETEST_VERSION.tar.gz"   "$GOOGLETEST_SHA256" 1
 
 # 3) Python env (pyproject.toml arrives in F0/S7)
 if [[ -f pyproject.toml ]]; then
