@@ -45,6 +45,7 @@ for the RTL rules.
 - **RTL:** SystemVerilog
 - **Verification:** Verilator 5, cocotb 2, pytest; C++ co-simulation through Verilator's CMake package; Verible for
   SV style lint and formatting, ruff for the Python
+- **Formal:** SymbiYosys with the yosys-slang front end (k-induction) for the skid buffer and the async FIFO
 - **Synthesis checks (optional):** AMD Vivado (OOC timing/`report_cdc` gate, XSIM for the cross-simulator FIFO test)
 - **Registers:** SystemRDL 2.0, PeakRDL (regblock, C header, Markdown)
 - **Tooling:** just, uv, pinned OSS CAD Suite (Linux x86_64 and arm64)
@@ -160,6 +161,46 @@ for the RTL rules.
   - 62 mutants of the phase: 60 caught, 2 shown equivalent. The Python is formatted and linted with ruff.
   - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (924 tests, 2 long ones and
     the co-simulation); so are the real Nasdaq windows through the RTL (`itch-real-rtl`).
+- **F9, verification closure:** latency, line rate, clock ratios, coverage and formal proofs, on `HFT_Core`.
+  - A latency report: `tc_latency_report` measures the frame's first and last beat to the message vector, the ITCH
+    event, the first order beat and the host-memory write of both ring entries, each hop exactly, over every phase of
+    the two clocks; `just latency` prints the tables (core README, `HFT_Core` Latency). The first order beat leaves
+    12 to 13 net cycles after the trigger frame's last beat, the packet's first entry is in host memory 71 to 85 ns
+    after it.
+  - Line rate at IPG 0 (audit/04 scenario 8): a sustained mix of the smallest and largest ITCH messages loses
+    nothing; floods of 6- and 12-byte messages lose data only at the commit FIFO, whole packets, exactly when a
+    queue model says it must fill; two floods sized to either side of its depth pin the depth and the writer's rate.
+  - The clock-ratio matrix (scenario 9): the system tests also at host clocks of 125, 156.25 (both edges together)
+    and 300 MHz, and the line-rate tests at full length in every profile (`just stress`).
+  - Coverage: every run's bins merged, the five crosses of audit/04 §4 mapped to bins and all hit; `just ci` fails
+    on a missing group or an empty bin.
+  - Formal proofs (`just formal`, part of `just ci`): `axis_skid_buffer` and `cdc_async_fifo` in both of its
+    configurations in the core, by k-induction, with resets at any time; 16 mutants, each caught in every run. The
+    proof found a bug: a reset pulse during the tail of the reset handshake could leave the read side unreset, which
+    then read an unwritten slot. Fixed, and a reset storm (1000 pulses) runs in every clock profile.
+  - Mutants of the phase (latency, stress, the coverage tool): 14, all caught; two new tests came out of them.
+  - Placed and routed again after the FIFO fix, every gate passes: the core on Artix-7 +0.034 ns and Kintex
+    UltraScale+ +0.478 ns.
+  - On Windows, the forwarded recipes keep their arguments intact (`just test -k "a or b"`).
+  - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (998 tests, 2 long ones, the
+    co-simulation, the formal proofs and the strict coverage report); so are `just stress` (24 runs) and the real
+    Nasdaq windows through the RTL (`itch-real-rtl`).
+
+F9 closes the RTL round; the C++ host side comes next.
+
+## Latency
+
+From the trigger frame's last beat (EOF) on `HFT_Core`'s receive stream, measured exactly by `tc_latency_report`
+over every phase of the two clocks (details per hop in the core README, `HFT_Core` Latency):
+
+| Output | net 156.25 / host 250 MHz | net 250 / host 156.25 MHz |
+|--------|---------------------------|---------------------------|
+| First beat of the order on the transmit stream | 12–13 net cycles (77–83 ns) | 12–13 net cycles (48–52 ns) |
+| The packet's first ring entry in host memory (`wlast`) | 76.4–85.2 ns | 70.8–80.4 ns |
+| The order's `ORDER_SENT` entry in host memory (writer idle) | 134.8–142.8 ns | 109.2–116.4 ns |
+
+The test memory takes every write at once; the platform's DMA and PCIe latency and the host's read of the entry
+come on top.
 
 ## Real-data check
 

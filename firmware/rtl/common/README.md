@@ -107,9 +107,9 @@ sync_bit #(.STAGES(2)) u_kill_sync (.clk(net_clk), .d(host_kill), .q(net_kill));
 |-------|-----------------------------|--------|
 | `reset_sync` | `test_reset_sync.py`, `tb/sv/tb_reset_sync_smoke.sv` | (STAGES, COPIES) {(2,1), (3,1), (4,1), (3,4)}; copies always equal |
 | `sync_bit` | `test_sync_bit.py` | (W1,S2), (W8,S3) × jitter × 4 clock profiles |
-| `axis_register`, `axis_skid_buffer` | `test_axis_pipeline.py` (+ `axis_props` SVA) | 2 modules × DATA_W {8, 64} |
+| `axis_register`, `axis_skid_buffer` | `test_axis_pipeline.py` (+ `axis_props` SVA); `axis_skid_buffer` also proven (`just formal`) | 2 modules × DATA_W {8, 64} |
 | `cdc_handshake` | `test_cdc_handshake.py` | jitter × 4 clock profiles |
-| `cdc_async_fifo` | `test_cdc_async_fifo.py` (+ `fifo_props` SVA), `test_cdc_fifo_equiv.py` (Verilator), `just xsim-test` (XSIM, portable and XPM) | DEPTH_LOG2 {2, 4} × jitter × 4 clock profiles; equivalence seeds 1–3; `WR_COUNT=1` (`FillWatch`, `tc_wr_count_bound`) |
+| `cdc_async_fifo` | `test_cdc_async_fifo.py` (+ `fifo_props` SVA), `test_cdc_fifo_equiv.py` (Verilator), `just xsim-test` (XSIM, portable and XPM) | DEPTH_LOG2 {2, 4} × jitter × 4 clock profiles; equivalence seeds 1–3; `WR_COUNT=1` (`FillWatch`, `tc_wr_count_bound`); `tc_reset_storm` (1000 reset pulses, a fifth of them during the handshake, `COMMIT` 0 and 1) in every profile × jitter; proven in the core's two configurations, resets at any time (`just formal`, docs/DEVELOPMENT.md) |
 | `axil_cpuif2` | through `hft_csr_regs` in `test_hft_csr.py` (whole map, window edges and gaps), `route_props` SVA (routing and the regblock CPUIF protocol) with its own TB in `test_sva_checkers.py` | 7 assertions, each violation firing only its own |
 
 Clock profiles: `same` (6.4/6.4 ns), `net2host` (6.4 → 4.0 ns), `host2net` (4.0 → 6.4 ns), `jitter` (both ±20%).

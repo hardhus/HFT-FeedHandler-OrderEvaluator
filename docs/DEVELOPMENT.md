@@ -24,7 +24,7 @@ packages.
 git clone https://github.com/hardhus/HFT-FeedHandler-OrderEvaluator.git
 cd HFT-FeedHandler-OrderEvaluator
 ./scripts/bootstrap.sh     # apt prerequisites (asks for sudo once), uv, just, pinned tools, Python env
-just ci                    # doctor + gen-check + lint + test + cosim + test-long
+just ci                    # doctor + gen-check + lint + formal + test + cosim + test-long + coverage
 ```
 
 `bootstrap.sh` installs uv and just into `~/.local/bin` and then runs `just setup`. It is idempotent: a second run
@@ -50,6 +50,11 @@ Optional per-machine settings go in `.env.local` (git-ignored). Copy them from [
 | `HFT_WSL_DISTRO` | WSL distro used by forwarded recipes (default `Debian`) |
 | `HFT_BUILD_DIR` | Absolute build output directory (default `<repo>/build`) |
 
+Forwarded recipes keep every argument as typed, from PowerShell or Nushell: `just test -k "a or b"` selects with
+`a or b`. The recipes that take arguments hand them to WSL through an environment variable, not a command line
+(`wsl_run` in the justfile); `just forward-check`, part of the Windows `just doctor`, sends quotes, `$`, `*`, a
+trailing `\`, an empty argument and `;` through and compares.
+
 ## Daily flow
 
 ```bash
@@ -65,6 +70,10 @@ just test-one net_model   # golden-model self-tests only (no simulator, seconds)
 just waves reset_sync     # re-run with FST tracing and print the .fst paths
 just itch-real            # real Nasdaq data: the model check (downloads into build/itch-real, a few minutes)
 just itch-real-rtl        # real Nasdaq data through itch_decoder and the system test (see below)
+just latency              # the latency tables of the last tc_latency_report runs (build/latency_report.md)
+just coverage             # merge every run's coverage, map the audit/04 crosses (`just ci`: --strict)
+just formal               # the formal proofs and their mutants (see below); `just formal deep` adds a long BMC
+just stress               # the clock-ratio matrix and the full-length line-rate tests (not in `just ci`)
 ```
 
 `just lint` covers:
@@ -135,6 +144,14 @@ the WSL disk is much faster than `/mnt/d`, see `.env.example`):
   minutes for the tests plus 12 for the long ones; a 2 GB WSL takes about 39 plus 22. The co-simulation's own
   `ctest` takes 3 seconds once built. The F8 mutation run (`audit/f8-mutasyon/s9_mut.py`, 62 mutants) took
   2.5 hours on WSL.
+  After F9 (998 tests, 2 `long` ones, the 2 co-simulation tests, `just formal` and `just coverage --strict`): on
+  GitHub the x64 `ci` job takes about 34 minutes and the arm64 one about 32. The Raspberry Pi 5 runs the tests in
+  about 15 minutes plus 14 for the long ones; WSL, with the builds reused, takes 66 minutes in all (36 for the tests,
+  20 for the long ones). `just formal` takes about 5 minutes on the Pi and 8 on WSL, the mutants most of it.
+  `just stress` (24 runs) takes 36 minutes on WSL; `itch-real-rtl` 79, most of it `test_itch_decoder_real` (every
+  message of a range, about 59 minutes per source; the two sources run side by side).
+  The F9 mutation run (`audit/f9-mutasyon/s7_mut.py`, 14 mutants) takes about 33 minutes on WSL, 20 of them for
+  `lat_packer`, whose stage rebuilds every core test it needs.
 - **Every run has a seed.** Each test prints a line such as
   `[hft] reset_sync seed=1302067203 build=reset_sync_33b5cad549 ... (rerun: HFT_SEED=1302067203)`.
   The seed drives cocotb's `random` and Verilator's randomized initial state (`--x-initial unique`): flops without a
@@ -282,6 +299,24 @@ same `hft::Device` interface (`software/include/hft/device.hpp`) a board will im
 - `just cosim` writes the vectors into `build/cosim/`, configures `software/CMakeLists.txt` (Verilator's CMake package
   from the pinned OSS CAD Suite, C++20), builds and runs `ctest`: the scenario with two seeds (Verilator's random
   reset values and the `tready` pattern). It is part of `just ci`, so it runs on x64, arm64 and the Pi.
+
+### Formal proofs (`just formal`)
+
+`firmware/formal/` holds a harness per block and its `.sby` file (SymbiYosys, yosys-slang front end, solver from the
+pinned OSS CAD Suite). `just formal` proves, by k-induction:
+- `axis_skid_buffer`: no beat lost, duplicated or reordered under any `tready` pattern, the output held while stalled,
+  full rate (`s_axis_tready` low only with two beats held);
+- `cdc_async_fifo` in both configurations the core uses (the mailbox: `COMMIT=0`, `WR_COUNT=1`; the ring:
+  `COMMIT=1`): after a power-up reset, with `rst` pulsed at any time afterwards (during the reset handshake too), and
+  from any power-up state to the settled one. Properties: no word lost or made up, a tracked word read in order and
+  never after its rollback, read ≤ visible ≤ committed ≤ written, the `wr_count` bound, at most one bit of a crossing
+  pointer changes per edge, and the reset phases.
+
+Covers show the interesting states are reached. Each run also applies the 16 mutants of `firmware/formal/mutants.tsv`
+and fails unless every one gives a counterexample (or no longer applies). `just formal deep` adds a black-box BMC of
+the FIFO to depth 70 (sequence-numbered words, independent of the proof), not part of `just ci`. Limits: no
+metastability model (the cocotb jitter tests have one; the gray rule is proven), small instances (`DEPTH_LOG2` 4,
+`WIDTH` 4; larger ones in cocotb), the power-up reset as a fixed sequence of edges.
 
 ### Adding a module
 

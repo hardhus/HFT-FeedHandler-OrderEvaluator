@@ -640,7 +640,8 @@ low; reset the memory side with it). The entries of a packet cut by a reset are 
 | Assertions (`packer_props` 14, `ring_props` 9, `axi_wr_props` 8: 4 KiB, beat count, channel stability, B after AW, VALID low after reset), each violation firing only its own | `tb/sva/`, `tb/sv/`, `tb/unit/test_sva_checkers.py` |
 | System: every entry read back from host memory through the ring protocol against the chain model, byte by byte; the ring identity in every snapshot; bring-up, 10⁴-message replay, gap and recovery, ring pressure, refused enable and BRESP error; `tc_itch_random` with a 64-entry ring and a consumer that stops, runs, slows and pauses; real Nasdaq windows with no loss (M1) | `tb/system/test_rx_csr.py` |
 | Order entries (F7): hand-written `ORDER_SENT` and `RISK_REJECT` entries, exact latency, waiting for the packet and on a full FIFO, the queue holding all 16 credits, a dropped packet's flag on an order entry, a lost reject's flag at its place, reset with orders queued; the random run fills every order bin | `tb/unit/test_event_packer.py` (`tc_order_*`, `tc_lost_reject_flag_place`) |
-| 25 mutants of the ring path, all caught; F7: 4 more on the order entries | `audit/f6-mutasyon/s9_mut.py`, `audit/f7-mutasyon/s10_mut.py` |
+| Line rate at IPG 0 (audit/04 scenario 8, F9): a sustained mix of the smallest (12-byte) and the largest valid ITCH messages in packets of 1 message up to full, no loss; floods of 6- and 12-byte messages, whole packets dropped at the commit FIFO exactly when the queue model (`line_rate.queue_peak`) fills it, with `overflow_before` on the next entry; two floods sized per clock profile to either side of the FIFO's depth (a FIFO of half or twice the depth, or a slower writer, breaks one); no loss before the FIFO | `tb/system/test_rx_csr.py` (`tc_line_rate_*`), `tb/common/line_rate.py` |
+| 25 mutants of the ring path, all caught; F7: 4 more on the order entries; F9: 4 on the FIFO depth, the writer's rate and the flag | `audit/f6-mutasyon/s9_mut.py`, `audit/f7-mutasyon/s10_mut.py`, `audit/f9-mutasyon/s7_mut.py` |
 
 ### Synthesis (OOC, `just synth-ooc-on <part> event_path_ooc <profile> core.f synth_ooc_core.f impl`, placed and routed)
 
@@ -666,8 +667,8 @@ that register. `report_cdc`: CDC-6 and CDC-15 (the FIFO's data, constrained), no
 
 ### Out of scope
 
-The ring interrupt is described above (F8). Line-rate stress with IPG 0 and the clock ratio matrix of audit/04 §3.4 (scenarios 8
-and 9) are left for the platform phases.
+The ring interrupt is described above (F8). The platform's DMA and PCIe write latency, and a host memory that holds
+AWREADY or WREADY low for long, belong to the platform phases.
 
 ## Order path: `strategy_engine`, `risk_check`, `order_tx_builder`
 
@@ -1304,7 +1305,9 @@ and software part: the platform DMA and PCIe write latency and the host's read o
 | Latency report: SOF and EOF to the message vector, the ITCH event, the first TX beat and both entries' `wlast`, one 'A' at every phase, the 'A' at every byte offset mod 8, 8 messages, no order; exact per hop | `tb/system/test_rx_order.py` (`tc_latency_report`), `just latency` |
 | Every system test runs on `HFT_Core` (receive filter, feed, ITCH, ring, order path, real Nasdaq windows); `tc_reset_seen`: `RESET_SEEN` and the configuration over a mid-run reset, `ts_q` from 0 again, and each domain's reset copies released together on the 4th edge; `tc_ts_snapshot`; `tc_irq_ring` | `tb/system/test_rx_csr.py`, `tb/system/test_rx_order.py` |
 | C++ co-simulation: `HFT_Core` under Verilator driven by `hft::SimDevice` (AXI-Lite master, host memory, RX injector, TX capture), one bring-up and traffic scenario with every expectation from the Python models, the assertions bound | `software/sim/`, `tb/common/cosim_vectors.py`, `just cosim` |
+| The clock-ratio matrix (audit/04 scenario 9, F9, `just stress`): the system tests also at host 125, 156.25 (both edges together) and 300 MHz, the line-rate tests at full length in every profile | `tb/system/test_rx_csr.py`, `tb/system/test_rx_order.py` (marker `stress`) |
 | 62 mutants of F8 (reset synchronizers, timestamp, `RESET_SEEN`, `TS_SNAPSHOT`, interrupt, ring writer, bus bridge, mailbox register, ring width, and the phase's timing fixes): 60 caught, 2 shown equivalent | audit/15 S9 |
+| 6 latency mutants of F9 (one more stage after `moldudp64_rx`, `itch_decoder`, `strategy_engine`, `risk_check`, `event_packer`, and before `event_ring_writer`): each caught by `tc_latency_report` | `audit/f9-mutasyon/s7_mut.py` |
 
 ## `HFT_Core` synthesis (`just synth-top`)
 
