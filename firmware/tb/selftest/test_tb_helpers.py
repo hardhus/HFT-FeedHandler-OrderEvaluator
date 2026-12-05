@@ -371,6 +371,46 @@ def _unit_modules():
     return sorted([*(tb / "unit").glob("test_*.py"), *(tb / "system").glob("test_*.py")])
 
 
+def forwarder_problems(justfile: str) -> list[str]:
+    """Windows recipes that run in WSL and take parameters, yet do not hand them over through Invoke-Wsl as a
+    [positional-arguments] script recipe (the justfile's wsl_run), or interpolate one into a command line."""
+    out, attrs, lines = [], [], justfile.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("["):
+            attrs.append(line)
+            continue
+        head = re.match(r"([a-z][\w-]*)((?: [^:=]+)?):(?!=)", line)
+        if head and "[windows]" in attrs:
+            name, params = head[1], head[2].split()
+            body = []
+            for b in lines[i + 1 :]:
+                if not b.startswith("    "):
+                    break
+                body.append(b)
+            text = "\n".join(body)
+            names = [p.lstrip("*+").split("=")[0] for p in params]
+            if params and ("wsl " in text or "{{ wsl_run }}" in text):  # it runs in WSL
+                if any("{{ %s }}" % n in text for n in names):
+                    out.append(f"{name}: a parameter interpolated into the command")
+                if "[positional-arguments]" not in attrs or f"Invoke-Wsl just {name} @args" not in text:
+                    out.append(f"{name}: forwards parameters without Invoke-Wsl and [positional-arguments]")
+        attrs = []
+    return out
+
+
+def test_windows_forwarders_pass_arguments_intact():
+    """Regression (audit/16 S9): `just test -k "a or b"` on Windows ran no test, the forwarders joined the arguments
+    into one string. Every Windows recipe that forwards parameters to WSL uses Invoke-Wsl; the old form is caught;
+    the Windows `just doctor` runs forward-check, which sends the hard cases through it."""
+    text = (REPO / "justfile").read_text(encoding="utf-8")
+    assert forwarder_problems(text) == []
+    old = '[windows]\ntest *ARGS:\n    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just test {{ ARGS }}"\n'
+    assert forwarder_problems(old) == ["test: a parameter interpolated into the command",
+                                       "test: forwards parameters without Invoke-Wsl and [positional-arguments]"]  # fmt: skip
+    assert re.search(r"^\[windows\]\ndoctor: forward-check$", text, re.M), "the Windows doctor runs forward-check"
+    assert "Invoke-Wsl" in text.split("\nforward-check:\n")[1].split("\n\n")[0]
+
+
 def test_every_tc_is_a_cocotb_test():
     """A tc_* coroutine without @cocotb.test is never run and nothing would say so."""
     bare = []

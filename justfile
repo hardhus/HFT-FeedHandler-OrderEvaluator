@@ -15,6 +15,20 @@ fpga_part := "xc7a100tcsg324-1"
 # 10G + PCIe Gen3 x8 card. Needs the Kintex UltraScale+ device files in the Vivado install.
 ref_part := "xcku5p-ffvb676-2-e"
 
+# Windows forwarders that take arguments (PowerShell script recipes with [positional-arguments]): Invoke-Wsl runs
+# its arguments as one command in WSL, each one intact. A variadic {{ ARGS }} is joined into one string and loses its
+# quotes, and `wsl -- ...` runs the joined line through the default shell first. So every argument is single-quoted
+# for bash here and handed over in HFT_WSL_ARGS (WSLENV), never on a command line; `wsl --exec` skips the outer shell,
+# and the bash command holds no double quote (Windows PowerShell 5.1 passes those to native programs unescaped).
+# `just forward-check` (part of the Windows `just doctor`) sends the hard cases through it.
+wsl_run := "$distro = '" + distro + "'; $root = '" + root + "'\n" + '''
+function Invoke-Wsl {
+  $env:HFT_WSL_ARGS = @($args | ForEach-Object { "'" + ($_ -replace "'", "'\''") + "'" }) -join ' '
+  $env:WSLENV = if ($env:WSLENV) { "$($env:WSLENV):HFT_WSL_ARGS/u" } else { 'HFT_WSL_ARGS/u' }
+  & wsl -d $distro --cd $root --exec bash -lc 'set -f; eval $HFT_WSL_ARGS'
+}
+'''
+
 # Linux: prepend the pinned toolchain. Windows: PATH untouched.
 
 export PATH := if os_family() == "windows" { env("PATH") } else { root / ".tools/verible/bin" + ":" + root / ".tools/oss-cad-suite/bin" + ":" + env("PATH") }
@@ -242,10 +256,25 @@ ci: doctor gen-check lint formal coverage-clean test cosim test-long (coverage "
 setup:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "./scripts/bootstrap.sh"
 
-# Check the WSL toolchain
+# Check the forwarding and the WSL toolchain
 [windows]
-doctor:
+doctor: forward-check
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just doctor"
+
+# Check that Invoke-Wsl hands every argument to WSL intact: spaces, both quotes, $, *, a trailing \, empty, ;
+[windows]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
+forward-check:
+    {{ wsl_run }}
+    $want = @('-k', 'a and b', "it's", 'say "hi"', '$HOME', '*', 'back\', '', 'x;y')
+    $got = @(Invoke-Wsl printf '<%s>\n' @want)
+    $exp = @($want | ForEach-Object { "<$_>" })
+    if ($LASTEXITCODE -ne 0 -or ($got -join "`n") -cne ($exp -join "`n")) {
+      Write-Host "forward-check: FAILED`n want: $($exp -join ' ')`n got:  $($got -join ' ')"
+      exit 1
+    }
+    Write-Host "forward-check: PASS ($($want.Count) arguments)"
 
 # Lint in WSL (Verilator + Verible + format check, ruff)
 [windows]
@@ -254,33 +283,57 @@ lint:
 
 # Run all cocotb tests in WSL
 [windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
 test *ARGS:
-    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just test {{ ARGS }}"
+    {{ wsl_run }}
+    Invoke-Wsl just test @args; exit $LASTEXITCODE
 
 # Run the long tests only in WSL
 [windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
 test-long *ARGS:
-    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just test-long {{ ARGS }}"
+    {{ wsl_run }}
+    Invoke-Wsl just test-long @args; exit $LASTEXITCODE
 
 # The clock-ratio matrix in WSL
 [windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
 stress *ARGS:
-    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just stress {{ ARGS }}"
+    {{ wsl_run }}
+    Invoke-Wsl just stress @args; exit $LASTEXITCODE
 
 # Run tests matching NAME in WSL
 [windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
 test-one NAME *ARGS:
-    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just test-one '{{ NAME }}' {{ ARGS }}"
+    {{ wsl_run }}
+    Invoke-Wsl just test-one @args; exit $LASTEXITCODE
 
 # Real-data model check in WSL
 [windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
 itch-real *ARGS:
-    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just itch-real {{ ARGS }}"
+    {{ wsl_run }}
+    Invoke-Wsl just itch-real @args; exit $LASTEXITCODE
 
 # Real data through the RTL in WSL
 [windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
 itch-real-rtl *ARGS:
-    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just itch-real-rtl {{ ARGS }}"
+    {{ wsl_run }}
+    Invoke-Wsl just itch-real-rtl @args; exit $LASTEXITCODE
 
 # The latency report in WSL
 [windows]
@@ -289,8 +342,12 @@ latency:
 
 # The coverage report in WSL
 [windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
 coverage *ARGS:
-    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just coverage {{ ARGS }}"
+    {{ wsl_run }}
+    Invoke-Wsl just coverage @args; exit $LASTEXITCODE
 
 # Delete the coverage files in WSL
 [windows]
@@ -299,13 +356,21 @@ coverage-clean:
 
 # The formal proofs in WSL
 [windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
 formal *ARGS:
-    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just formal {{ ARGS }}"
+    {{ wsl_run }}
+    Invoke-Wsl just formal @args; exit $LASTEXITCODE
 
 # Re-run one test with FST tracing in WSL
 [windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
 waves NAME:
-    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just waves '{{ NAME }}'"
+    {{ wsl_run }}
+    Invoke-Wsl just waves @args; exit $LASTEXITCODE
 
 # Format the RTL and the Python in WSL
 [windows]
