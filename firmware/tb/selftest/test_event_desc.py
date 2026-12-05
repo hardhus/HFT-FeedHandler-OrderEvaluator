@@ -229,11 +229,11 @@ def test_generator_writes_nothing_on_a_broken_schema(tmp_path, monkeypatch):
 
 
 def test_cpp_header_compiles_with_hand_written_offsets():
-    """software/include/gen/event_desc.h compiles as C++20 with no implicit padding, and its structs
+    """software/include/gen/event_desc.h compiles as C++23 with no implicit padding, and its structs
     equal the hand-written offsets and sizes in event_desc_check.cpp (static_assert)."""
     gxx = shutil.which("g++")
     assert gxx, "g++ not found (run: just setup)"
-    cmd = [gxx, "-std=c++20", "-Wall", "-Wextra", "-Wpadded", "-Werror", "-fsyntax-only"]
+    cmd = [gxx, "-std=c++23", "-Wall", "-Wextra", "-Wpadded", "-Werror", "-fsyntax-only"]
     cmd += [f"-I{REPO / 'software' / 'include'}", str(CPP_CHECK)]
     done = subprocess.run(cmd, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr

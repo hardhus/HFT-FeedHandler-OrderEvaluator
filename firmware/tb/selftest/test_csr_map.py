@@ -521,11 +521,11 @@ def test_model_access_rules():
 
 
 def test_c_header_compiles_with_hand_written_offsets():
-    """software/include/gen/hft_csr.h compiles as C++20, and its struct offsets equal the
+    """software/include/gen/hft_csr.h compiles as C++23, and its struct offsets equal the
     hand-written addresses in csr_header_check.cpp (static_assert)."""
     gxx = shutil.which("g++")
     assert gxx, "g++ not found (run: just setup)"
-    cmd = [gxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", f"-I{REPO / 'software' / 'include'}"]
+    cmd = [gxx, "-std=c++23", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", f"-I{REPO / 'software' / 'include'}"]
     done = subprocess.run([*cmd, str(HEADER_CHECK)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
 

@@ -454,6 +454,45 @@ def test_every_rtl_and_sva_file_is_listed_once():
     assert not missing, f"filelist entries that do not exist: {missing}"
 
 
+CPP_SUFFIXES = {".cpp", ".hpp", ".h"}
+
+
+def unbuilt_cpp_sources(files: list[Path], cmakes: dict[Path, str]) -> tuple[list[Path], list[Path]]:
+    """C++ files under software/ that no CMakeLists.txt names, and names that point at no file. A file is named in
+    the CMakeLists.txt of its own directory or of a parent (paths relative to that CMakeLists.txt). Headers under
+    software/include/ are exempt: the hft_headers target publishes the whole directory."""
+    named = set()
+    for cmake, text in cmakes.items():
+        text = re.sub(r"#[^\n]*", "", text)  # comments
+        for token in re.findall(r"[\w./-]+\.(?:cpp|hpp|h)\b", text):
+            named.add((cmake.parent / token).resolve())
+    include = (REPO / "software" / "include").resolve()
+    unlisted = [f for f in files if f.resolve() not in named and include not in f.resolve().parents]
+    missing = sorted(p for p in named if not p.exists())
+    return unlisted, missing
+
+
+def test_every_cpp_file_is_built():
+    """audit/19 S1: a C++ file outside every CMake target is neither compiled nor linted (the C++ side's
+    counterpart of test_every_rtl_and_sva_file_is_listed_once)."""
+    # Tracked and new (untracked, not ignored) files: a source added but not yet committed is checked too.
+    cmd = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "software"]
+    out = subprocess.run(cmd, cwd=REPO, capture_output=True, check=True)
+    names = [n for n in out.stdout.decode().split("\0") if n]
+    files = [REPO / n for n in names if Path(n).suffix in CPP_SUFFIXES]
+    cmakes = {REPO / n: (REPO / n).read_text(encoding="utf-8") for n in names if Path(n).name == "CMakeLists.txt"}
+    assert files and cmakes, "no C++ files or no CMakeLists.txt found under software/"
+    unlisted, missing = unbuilt_cpp_sources(files, cmakes)
+    assert not unlisted, f"in no CMake target: {[str(f.relative_to(REPO)) for f in unlisted]}"
+    assert not missing, f"named in a CMakeLists.txt but missing: {[str(p.relative_to(REPO)) for p in missing]}"
+    # The check itself: a source dropped from its CMakeLists.txt, one in a commented line, and a stale name.
+    sim = REPO / "software" / "devices" / "sim"
+    fake = {sim / "CMakeLists.txt": "add_library(x STATIC a.cpp)\n# add_library(y b.cpp)\nadd_test(c.cpp)\n"}
+    a, b = sim / "a.cpp", sim / "b.cpp"
+    unlisted, missing = unbuilt_cpp_sources([a, b, REPO / "software" / "include" / "hft" / "x.hpp"], fake)
+    assert unlisted == [b] and [p.name for p in missing] == ["a.cpp", "c.cpp"], (unlisted, missing)
+
+
 def strip_sv_comments(text: str) -> str:
     return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
 

@@ -284,21 +284,21 @@ Open waveforms with GTKWave or Surfer. Both ship with OSS CAD Suite and open thr
 
 The host side's first code runs against the RTL: `HFT_Core` is verilated into a C++ library and driven through the
 same `hft::Device` interface (`software/include/hft/device.hpp`) a board will implement.
-- `hft::SimDevice` (`software/sim/`) drives both clocks (net 6.4 ns, host 4.0 ns by default) and puts bus models on
+- `hft::SimDevice` (`software/devices/sim/`) drives both clocks (net 6.4 ns, host 4.0 ns by default) and puts bus models on
   the core's ports: an AXI4-Lite master, an AXI4 write slave into host memory (the ring region; `awready`/`wready`
   with a settable probability), a frame injector on `s_axis_rx_*` and a frame capture on `m_axis_tx_*` (`tready`
   with a settable probability; the smoke test runs it at 64 %). The Verilator flags are the cocotb builds'
   (`-Wall --assert --x-assign unique --x-initial unique`) and the assertion filelists are compiled in, so an
   assertion fails the C++ run as it fails a cocotb test.
-- The smoke test (`software/sim/tests/smoke_test.cpp`) runs a vector file that
+- The smoke test (`software/tests/cosim/smoke_test.cpp`) runs a vector file that
   `firmware/tb/common/cosim_vectors.py` writes from the Python models: the software contract after reset, packets
   that fire a rule, a bad FCS, a duplicate, a host order through the mailbox, and every expected ring entry, TX
   frame and snapshot counter. The C++ side only executes and compares; it has no golden model of its own. The
   timestamps the models cannot predict are listed as masked fields and checked for order and range instead.
   `tb/selftest/test_cosim_vectors.py` checks the generator.
-- `just cosim` writes the vectors into `build/cosim/`, configures `software/CMakeLists.txt` (Verilator's CMake package
-  from the pinned OSS CAD Suite, C++20), builds and runs `ctest`: the scenario with two seeds (Verilator's random
-  reset values and the `tready` pattern). It is part of `just ci`, so it runs on x64, arm64 and the Pi.
+- `just cosim` writes the vectors into `build/cosim/`, configures `software/` with `HFT_COSIM=ON` (Verilator's
+  CMake package from the pinned OSS CAD Suite, C++23), builds and runs `ctest`: the scenario with two seeds
+  (Verilator's random reset values and the `tready` pattern). It is part of `just ci`, so it runs on x64, arm64 and the Pi.
 
 ### Formal proofs (`just formal`)
 

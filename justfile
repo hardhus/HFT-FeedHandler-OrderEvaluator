@@ -241,7 +241,7 @@ cosim:
     set -euo pipefail
     out="$HFT_BUILD_DIR/cosim"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/cosim_vectors.py "$out/smoke.vec"
-    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_VECTORS="$out/smoke.vec"
+    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_COSIM=ON -DHFT_VECTORS="$out/smoke.vec"
     cmake --build "$out/cmake" -j "$(nproc)"
     ctest --test-dir "$out/cmake" --output-on-failure
 

@@ -1,6 +1,6 @@
 // Compile-time check of the generated descriptor header (software/include/gen/event_desc.h) against
 // offsets and sizes written by hand here, independently of the schema. Built by
-// firmware/tb/selftest/test_event_desc.py with g++ -std=c++20 -fsyntax-only -Wpadded.
+// firmware/tb/selftest/test_event_desc.py with g++ -std=c++23 -fsyntax-only -Wpadded.
 #include <cstddef>
 
 #include "gen/event_desc.h"

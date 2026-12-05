@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <span>
 
+#include "hft/features.hpp"
+
 namespace hft {
 
 class Device {

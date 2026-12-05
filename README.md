@@ -38,7 +38,7 @@ for the RTL rules.
 | `firmware/constraints/` | Netlist-driven CDC constraints (`cdc.tcl`) |
 | `firmware/lint/` | Verilator waivers and Verible format flags |
 | `scripts/` | Bootstrap, setup and doctor scripts; `gen_csr.sh` (PeakRDL) |
-| `software/` | C++ host side: the `hft::Device` interface (`include/hft/`), generated headers (`include/gen/`: CSR map, ring descriptors), the Verilator co-simulation device and its smoke test (`sim/`) |
+| `software/` | C++ host side: the `hft::Device` interface (`include/hft/`), generated headers (`include/gen/`: CSR map, ring descriptors), the Verilator co-simulation device (`devices/sim/`) and its smoke test (`tests/cosim/`) |
 
 ## Stack
 
@@ -49,7 +49,7 @@ for the RTL rules.
 - **Synthesis checks (optional):** AMD Vivado (OOC timing/`report_cdc` gate, XSIM for the cross-simulator FIFO test)
 - **Registers:** SystemRDL 2.0, PeakRDL (regblock, C header, Markdown)
 - **Tooling:** just, uv, pinned OSS CAD Suite (Linux x86_64 and arm64)
-- **Software:** C++20
+- **Software:** C++23 (GCC 14 or newer)
 
 ## Status
 

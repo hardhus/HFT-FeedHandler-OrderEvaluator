@@ -1155,7 +1155,7 @@ their own first reset; regblock's generated assertions are not.
 
 | What | Where |
 |------|-------|
-| Map: every address against a hand-written table, reason-code, status-code and class-code formulas, the SYMBOL memory, access kinds, the K5 rule (and that it bites), C++20 compile of the header with hand-written `offsetof` asserts | `tb/selftest/test_csr_map.py`, `tb/selftest/csr_header_check.cpp` |
+| Map: every address against a hand-written table, reason-code, status-code and class-code formulas, the SYMBOL memory, access kinds, the K5 rule (and that it bites), C++23 compile of the header with hand-written `offsetof` asserts | `tb/selftest/test_csr_map.py`, `tb/selftest/csr_header_check.cpp` |
 | Register model built from the RDL (not from the generated SV), memories included | `tb/model/csr.py` |
 | Bus: reset values, every register, every `wstrb`, `SLVERR` cases, K6/K7/K8 regressions, SYMBOL through a RAM responder (every `wstrb`, one access in flight), resets with traffic in flight (`AxilDriver.reset`), random traffic with a coverage gate | `tb/unit/test_hft_csr.py` (AXI driver `tb/common/axil.py`) |
 | AXI4-Lite assertions (bound to `hft_csr`) and their own tests | `tb/sva/axil_props.sv`, `tb/sv/tb_axil_props.sv` |
@@ -1304,7 +1304,7 @@ and software part: the platform DMA and PCIe write latency and the host's read o
 |------|-------|
 | Latency report: SOF and EOF to the message vector, the ITCH event, the first TX beat and both entries' `wlast`, one 'A' at every phase, the 'A' at every byte offset mod 8, 8 messages, no order; exact per hop | `tb/system/test_rx_order.py` (`tc_latency_report`), `just latency` |
 | Every system test runs on `HFT_Core` (receive filter, feed, ITCH, ring, order path, real Nasdaq windows); `tc_reset_seen`: `RESET_SEEN` and the configuration over a mid-run reset, `ts_q` from 0 again, and each domain's reset copies released together on the 4th edge; `tc_ts_snapshot`; `tc_irq_ring` | `tb/system/test_rx_csr.py`, `tb/system/test_rx_order.py` |
-| C++ co-simulation: `HFT_Core` under Verilator driven by `hft::SimDevice` (AXI-Lite master, host memory, RX injector, TX capture), one bring-up and traffic scenario with every expectation from the Python models, the assertions bound | `software/sim/`, `tb/common/cosim_vectors.py`, `just cosim` |
+| C++ co-simulation: `HFT_Core` under Verilator driven by `hft::SimDevice` (AXI-Lite master, host memory, RX injector, TX capture), one bring-up and traffic scenario with every expectation from the Python models, the assertions bound | `software/devices/sim/`, `tb/common/cosim_vectors.py`, `just cosim` |
 | The clock-ratio matrix (audit/04 scenario 9, F9, `just stress`): the system tests also at host 125, 156.25 (both edges together) and 300 MHz, the line-rate tests at full length in every profile | `tb/system/test_rx_csr.py`, `tb/system/test_rx_order.py` (marker `stress`) |
 | 62 mutants of F8 (reset synchronizers, timestamp, `RESET_SEEN`, `TS_SNAPSHOT`, interrupt, ring writer, bus bridge, mailbox register, ring width, and the phase's timing fixes): 60 caught, 2 shown equivalent | audit/15 S9 |
 | 6 latency mutants of F9 (one more stage after `moldudp64_rx`, `itch_decoder`, `strategy_engine`, `risk_check`, `event_packer`, and before `event_ring_writer`): each caught by `tc_latency_report` | `audit/f9-mutasyon/s7_mut.py` |

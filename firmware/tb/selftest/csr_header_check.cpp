@@ -1,6 +1,6 @@
 // Compile-time check of the generated CSR header (software/include/gen/hft_csr.h) against
 // addresses written by hand here, independently of the RDL. Built by
-// firmware/tb/selftest/test_csr_map.py with g++ -std=c++20 -fsyntax-only.
+// firmware/tb/selftest/test_csr_map.py with g++ -std=c++23 -fsyntax-only.
 #include <cstddef>
 
 #include "gen/hft_csr.h"

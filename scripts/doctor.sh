@@ -39,10 +39,11 @@ else
   bad "cmake missing (run: just setup)"
 fi
 if command -v g++ >/dev/null; then
-  if echo 'static_assert(__cplusplus >= 202002L); int main() {}' | g++ -std=c++20 -fsyntax-only -x c++ - 2>/dev/null; then
-    ok "g++ $(g++ -dumpfullversion) C++20"
+  # C++23 and every feature the host side uses (software/include/hft/features.hpp, audit/17 K7).
+  if err=$(echo '#include "hft/features.hpp"' | g++ -std=c++23 -Isoftware/include -fsyntax-only -x c++ - 2>&1); then
+    ok "g++ $(g++ -dumpfullversion) C++23 (hft/features.hpp)"
   else
-    bad "g++ $(g++ -dumpfullversion) cannot compile C++20"
+    bad "g++ $(g++ -dumpfullversion) lacks a C++23 feature the host side uses: $(grep -m1 -o 'error: .*' <<<"$err")"
   fi
 fi
 
