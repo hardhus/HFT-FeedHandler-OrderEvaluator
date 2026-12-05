@@ -208,6 +208,16 @@ def test_coverage_merge_holes_fail(tmp_path):
     assert "group event_ring_writer_64 has no bin(s) ['empty_phase0']" in text
 
 
+@pytest.mark.parametrize("group", coverage_report.EXPECTED)
+def test_coverage_merge_missing_group_fails(tmp_path, group):
+    """Every expected group missing alone fails, by name, and nothing else does (S7: a check that skipped the first
+    group passed every other test)."""
+    full_runs(tmp_path)
+    (tmp_path / "sim" / group / "run_0" / REPORT).unlink()
+    fail, warn = coverage_report.report(tmp_path, strict=True)
+    assert fail == [f"group {group} missing (run just test and just test-long)"] and warn == []
+
+
 def test_coverage_merge_stale(tmp_path):
     """A file older than its group's newest with another bin set is left out: it cannot fill a bin the current runs
     miss. A warning by default, a failure with --strict; a group nobody expects likewise."""
