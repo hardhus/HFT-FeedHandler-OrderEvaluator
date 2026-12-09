@@ -1,5 +1,6 @@
-// hft::vectors: the shared vector file reader (audit/19 S3). The reader must reject what it cannot read whole; the
-// smoke test's earlier reader took "12zz" as 0x12 and named the wrong line on an error.
+// hft::vectors: the shared vector file reader (audit/19 S3). The reader must reject what it cannot
+// read whole; the smoke test's earlier reader took "12zz" as 0x12 and named the wrong line on an
+// error.
 #include "vectors.hpp"
 
 #include <gtest/gtest.h>
@@ -46,8 +47,8 @@ TEST(ParseHex, RejectsAnythingElse) {
   for (const char* bad : {"", "12zz", "zz", "0x10", "+1", "-1", " 1", "1 ", "1.0", "g"}) {
     EXPECT_THROW(parse_hex(bad), Error) << "'" << bad << "'";
   }
-  EXPECT_THROW(parse_hex("10000000000000000"), Error);   // 17 digits
-  EXPECT_THROW(parse_hex("00000000000000000"), Error);   // 17 digits, even if zero
+  EXPECT_THROW(parse_hex("10000000000000000"), Error);  // 17 digits
+  EXPECT_THROW(parse_hex("00000000000000000"), Error);  // 17 digits, even if zero
 }
 
 TEST(ParseBytes, ReadsPairsInOrder) {
@@ -71,8 +72,8 @@ TEST(ParseMask, ReadsNameOffsetAndSize) {
 }
 
 TEST(ParseMask, RejectsMalformedMasks) {
-  for (const char* bad : {"ts", "ts@24", "ts:8", "@24:8", "ts@:8", "ts@24:", "ts@x:8", "ts@24:8x", "ts@24:0",
-                          "ts@24:9", "ts@-1:8", "ts@24:+8", "ts@0x18:8"}) {
+  for (const char* bad : {"ts", "ts@24", "ts:8", "@24:8", "ts@:8", "ts@24:", "ts@x:8", "ts@24:8x",
+                          "ts@24:0", "ts@24:9", "ts@-1:8", "ts@24:+8", "ts@0x18:8"}) {
     EXPECT_THROW(parse_mask(bad), Error) << "'" << bad << "'";
   }
 }

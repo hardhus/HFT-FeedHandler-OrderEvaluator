@@ -33,18 +33,20 @@ uint32_t u32(const std::string& word) {
 Entry entry(const std::string& word) {
   const auto bytes = vectors::parse_bytes(word);
   if (bytes.size() != kEntryBytes) {
-    throw Error("an entry is " + std::to_string(kEntryBytes) + " bytes, not " + std::to_string(bytes.size()));
+    throw Error("an entry is " + std::to_string(kEntryBytes) + " bytes, not " +
+                std::to_string(bytes.size()));
   }
   Entry e;
   std::ranges::transform(bytes, e.begin(), [](uint8_t b) { return std::byte{b}; });
   return e;
 }
 
-// ReplayDevice stamps ring_idx and the ctrl bytes; a value there means a stamped entry was given by mistake.
+// ReplayDevice stamps ring_idx and the ctrl bytes; a value there means a stamped entry was given by
+// mistake.
 void check_unstamped(const Entry& e) {
   const auto idx = offsetof(hft::desc::EosEntry, ring_idx);
-  const bool idx_zero =
-      std::all_of(e.begin() + idx, e.begin() + idx + sizeof(uint32_t), [](std::byte b) { return b == std::byte{0}; });
+  const bool idx_zero = std::all_of(e.begin() + idx, e.begin() + idx + sizeof(uint32_t),
+                                    [](std::byte b) { return b == std::byte{0}; });
   if (!idx_zero || e[offsetof(hft::desc::EosEntry, ctrl0)] != std::byte{0} ||
       e[offsetof(hft::desc::EosEntry, ctrl1)] != std::byte{0}) {
     throw Error("a ring entry must be unstamped (ring_idx and ctrl bytes 0)");

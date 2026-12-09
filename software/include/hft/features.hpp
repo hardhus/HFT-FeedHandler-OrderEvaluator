@@ -1,7 +1,7 @@
-// The C++23 features the host side uses (audit/17 K5-K7, audit/19 S0). Each one is checked by its feature-test
-// macro, so a compiler or standard library without it stops here with the feature's name rather than somewhere
-// inside the code. A new feature is added here before its first use. hft/device.hpp includes this header, so every
-// translation unit checks it.
+// The C++23 features the host side uses (audit/17 K5-K7, audit/19 S0). Each one is checked by its
+// feature-test macro, so a compiler or standard library without it stops here with the feature's
+// name rather than somewhere inside the code. A new feature is added here before its first use.
+// hft/device.hpp includes this header, so every translation unit checks it.
 #pragma once
 
 #include <version>

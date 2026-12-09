@@ -195,9 +195,19 @@ waves NAME:
     WAVES=1 uv run pytest -k '{{ NAME }}' -p no:xdist
     @find "$HFT_BUILD_DIR/sim" -name '*.fst' -newer pyproject.toml -print
 
+# The C++ sources under the style gate: software/ (tracked and new files) without the generated headers.
+[private]
+[script("bash")]
+[unix]
+cpp-files:
+    set -euo pipefail
+    git ls-files --cached --others --exclude-standard -- 'software/*.cpp' 'software/*.hpp' 'software/*.h' |
+      { grep -v '^software/include/gen/' || true; }
+
 # Format every file under the style gate in place (same flags as the editor: firmware/lint/verible-format.flags).
 # Generated files (kind gen) are left alone: only `just gen` writes them (just gen-check).
-# The Python: ruff format and its import sorting (the I rule of just lint).
+# The Python: ruff format and its import sorting (the I rule of just lint). The C++: clang-format
+# (software/.clang-format, pinned in uv.lock).
 [script("bash")]
 [unix]
 fmt:
@@ -208,6 +218,9 @@ fmt:
     done
     uv run --frozen ruff check --select I --fix --quiet .
     uv run --frozen ruff format --quiet .
+    mapfile -t cpp < <(just cpp-files)
+    [ ${#cpp[@]} -gt 0 ] || { echo "fmt: no C++ files found"; exit 1; }
+    uv run --frozen clang-format -i "${cpp[@]}"
 
 # Regenerate the CSR block, C header and map doc from firmware/rdl/hft_csr.rdl (PeakRDL) and the
 # event descriptor outputs from firmware/formats/event_desc.toml

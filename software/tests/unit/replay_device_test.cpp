@@ -1,6 +1,9 @@
-// hft::replay::read_script and hft::ReplayDevice on small hand scripts (audit/19 S4): the reader's rules, the
-// device's CSR order, the zeroed ring at the enable, CONS_IDX, flow control, pace and torn entries. Stamping against the Python ring model is in
-// tests/replay/ (the generated scenario); here an entry's bytes are compared only with the device's own output.
+// hft::replay::read_script and hft::ReplayDevice on small hand scripts (audit/19 S4): the reader's
+// rules, the device's CSR order, the zeroed ring at the enable, CONS_IDX, flow control, pace and
+// torn entries. Stamping against the Python ring model is in tests/replay/ (the generated
+// scenario); here an entry's bytes are compared only with the device's own output.
+#include "replay_device.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -9,7 +12,6 @@
 #include <string>
 
 #include "gen/hft_csr.h"
-#include "replay_device.hpp"
 #include "replay_script.hpp"
 
 namespace hft {
@@ -25,7 +27,7 @@ constexpr std::size_t kCtrl1 = offsetof(desc::EosEntry, ctrl1);
 constexpr std::size_t kRingIdx = offsetof(desc::EosEntry, ring_idx);
 constexpr uint32_t kRingCtrl = offsetof(hft_csr_t, RING.RING_CTRL);
 const std::string kMemory = "memory 100000 800\n";  // 16 entries
-const std::string kEnable = "csr_w 800 1\n";         // RING_CTRL.enable, before any ring entry
+const std::string kEnable = "csr_w 800 1\n";        // RING_CTRL.enable, before any ring entry
 
 // An unstamped entry: kind byte and a marker byte in each line, so lines are told apart.
 std::string entry_hex(uint8_t marker) {
@@ -35,9 +37,9 @@ std::string entry_hex(uint8_t marker) {
     e[2 * ofs] = d[v >> 4];
     e[2 * ofs + 1] = d[v & 15];
   };
-  put(20, 3);            // kind GAP
-  put(0, marker);        // line 0
-  put(kLine, marker);    // line 1
+  put(20, 3);          // kind GAP
+  put(0, marker);      // line 0
+  put(kLine, marker);  // line 1
   return e;
 }
 
@@ -87,7 +89,8 @@ TEST(ReadScript, ChecksTheRingMemoryLine) {
 
 TEST(ReadScript, RejectsMisplacedAndMissingLines) {
   EXPECT_EQ(error_of("csr_w 0 0\nend\n"), "line 1 (csr_w): the first line must be memory");
-  EXPECT_EQ(error_of(kMemory + "memory 0 800\nend\n"), "line 2 (memory): memory only as the first line");
+  EXPECT_EQ(error_of(kMemory + "memory 0 800\nend\n"),
+            "line 2 (memory): memory only as the first line");
   EXPECT_EQ(error_of(kMemory), "no end line");
   EXPECT_EQ(error_of(kMemory + "end\ncsr_w 0 0\n"), "line 3 (csr_w): a line after end");
   EXPECT_EQ(error_of(kMemory + "\n# x\nfoo\nend\n"), "line 4 (foo): unknown command");
@@ -101,17 +104,21 @@ TEST(ReadScript, ReadsCsrSteps) {
   EXPECT_EQ(w.value, 0xFFFFFFFFU);
   EXPECT_EQ(s.steps[0].line, 2U);
   EXPECT_EQ(std::get<replay::CsrRead>(s.steps[1].action).value, 7U);
-  EXPECT_EQ(error_of(kMemory + "csr_w 804 100000000\nend\n"), "line 2 (csr_w): '100000000' wider than 32 bits");
+  EXPECT_EQ(error_of(kMemory + "csr_w 804 100000000\nend\n"),
+            "line 2 (csr_w): '100000000' wider than 32 bits");
   EXPECT_EQ(error_of(kMemory + "csr_r 818\nend\n"), "line 2 (csr_r): csr_r takes 2 arguments");
 }
 
 TEST(ReadScript, ReadsRingStepsAndTheirTornLine) {
-  const auto s = script(kEnable + "ring " + entry_hex(1) + "\nring " + entry_hex(2) + " torn 0\nring " +
-                        entry_hex(3) + " torn 1\nexpect_ring " + entry_hex(4) + "\n");
+  const auto s =
+      script(kEnable + "ring " + entry_hex(1) + "\nring " + entry_hex(2) + " torn 0\nring " +
+             entry_hex(3) + " torn 1\nexpect_ring " + entry_hex(4) + "\n");
   ASSERT_EQ(s.steps.size(), 4U);
   EXPECT_EQ(std::get<replay::RingWrite>(s.steps[1].action).torn, replay::RingWrite::Torn::kNone);
-  EXPECT_EQ(std::get<replay::RingWrite>(s.steps[2].action).torn, replay::RingWrite::Torn::kLine0First);
-  EXPECT_EQ(std::get<replay::RingWrite>(s.steps[3].action).torn, replay::RingWrite::Torn::kLine1First);
+  EXPECT_EQ(std::get<replay::RingWrite>(s.steps[2].action).torn,
+            replay::RingWrite::Torn::kLine0First);
+  EXPECT_EQ(std::get<replay::RingWrite>(s.steps[3].action).torn,
+            replay::RingWrite::Torn::kLine1First);
   EXPECT_EQ(std::get<replay::RingWrite>(s.steps[3].action).entry[0], std::byte{3});
   ASSERT_EQ(s.expect_ring.size(), 1U);  // tests only: not a step
   EXPECT_EQ(s.expect_ring[0][0], std::byte{4});
@@ -120,7 +127,8 @@ TEST(ReadScript, ReadsRingStepsAndTheirTornLine) {
               "line 3 (ring): ring takes <entry> [torn <0|1>]")
         << tail;
   }
-  EXPECT_EQ(error_of(kMemory + kEnable + "ring 00\nend\n"), "line 3 (ring): an entry is 128 bytes, not 1");
+  EXPECT_EQ(error_of(kMemory + kEnable + "ring 00\nend\n"),
+            "line 3 (ring): an entry is 128 bytes, not 1");
 }
 
 TEST(ReadScript, RejectsAStampedRingEntry) {
@@ -135,15 +143,17 @@ TEST(ReadScript, RejectsAStampedRingEntry) {
 
 TEST(ReadScript, AllowsOneRingRunEnabledBeforeItsEntries) {
   const std::string ring = "ring " + entry_hex(1) + "\n";
-  EXPECT_EQ(error_of(kMemory + ring + "end\n"), "line 2 (ring): a ring entry before the RING_CTRL enable");
+  EXPECT_EQ(error_of(kMemory + ring + "end\n"),
+            "line 2 (ring): a ring entry before the RING_CTRL enable");
   EXPECT_EQ(error_of(kMemory + "csr_w 800 0\n" + ring + "end\n"),
             "line 3 (ring): a ring entry before the RING_CTRL enable")
       << "a write of 0 is a disable";
   EXPECT_EQ(error_of(kMemory + kEnable + ring + "csr_w 800 0\ncsr_w 800 3\nend\n"),
             "line 5 (csr_w): a second ring enable (one ring run per script)")
       << "any value with the enable bit";
-  EXPECT_EQ(script(kEnable + ring + "csr_w 800 0\n").steps.size(), 3U);  // a disable at the end is a step
-  EXPECT_EQ(script("csr_w 804 1\n").steps.size(), 1U);                  // no ring: no enable needed
+  // A disable at the end is a step.
+  EXPECT_EQ(script(kEnable + ring + "csr_w 800 0\n").steps.size(), 3U);
+  EXPECT_EQ(script("csr_w 804 1\n").steps.size(), 1U);  // no ring: no enable needed
 }
 
 // ---- the device: CSR steps
@@ -214,9 +224,11 @@ TEST(ReplayDevice, RingEntriesWaitForTheHostsCsrStep) {
 TEST(ReplayDevice, StartsWithStaleEntriesThatLookValid) {
   ReplayDevice dev(script(""));
   EXPECT_EQ(ReplayDevice::kStale, std::byte{0x81});
-  EXPECT_TRUE(std::ranges::all_of(dev.event_ring_memory(), [](std::byte b) { return b == ReplayDevice::kStale; }));
+  EXPECT_TRUE(std::ranges::all_of(dev.event_ring_memory(),
+                                  [](std::byte b) { return b == ReplayDevice::kStale; }));
   const auto s = slot(dev, 0);
-  EXPECT_EQ(s[kCtrl0] & std::byte{desc::kCtrlPhase}, std::byte{desc::kCtrlPhase}) << "first-pass phase";
+  EXPECT_EQ(s[kCtrl0] & std::byte{desc::kCtrlPhase}, std::byte{desc::kCtrlPhase})
+      << "first-pass phase";
   EXPECT_EQ(s[kCtrl1] & std::byte{desc::kCtrlVersionMask}, std::byte{desc::kVersion});
 }
 
@@ -273,10 +285,11 @@ TEST(ReplayDevice, ConsIdxIsFreeButMayNotMoveBackOrPastTheEntriesWritten) {
   dev.poll_hook();
   ASSERT_EQ(dev.written(), 3U);
   dev.csr_write32(kConsIdx, 2);
-  dev.csr_write32(kConsIdx, 2);  // the same value again
-  EXPECT_THROW(dev.csr_write32(kConsIdx, 1), replay::Error);           // back
-  EXPECT_THROW(dev.csr_write32(kConsIdx, 4), replay::Error);           // past
-  EXPECT_THROW(dev.csr_write32(kConsIdx, 0xFFFF'FFFF), replay::Error);  // back by one, far ahead unsigned
+  dev.csr_write32(kConsIdx, 2);                               // the same value again
+  EXPECT_THROW(dev.csr_write32(kConsIdx, 1), replay::Error);  // back
+  EXPECT_THROW(dev.csr_write32(kConsIdx, 4), replay::Error);  // past
+  // Back by one, which is far ahead as an unsigned difference.
+  EXPECT_THROW(dev.csr_write32(kConsIdx, 0xFFFF'FFFF), replay::Error);
   dev.csr_write32(kConsIdx, 3);
   EXPECT_EQ(dev.cons_idx(), 3U);
   dev.verify_done();  // CONS_IDX writes take no step
@@ -316,8 +329,8 @@ TEST(ReplayDevice, WritesAtMostPaceEntriesPerPoll) {
 
 // ---- the device: torn entries
 
-// Entry 0 torn: after the first poll only `first` line is in memory, the entry does not count; after the second the
-// other line is there too, and the first line was not written again.
+// Entry 0 torn: after the first poll only `first` line is in memory, the entry does not count;
+// after the second the other line is there too, and the first line was not written again.
 void check_torn(const char* torn, std::size_t first, unsigned pace) {
   ReplayDevice dev(script(kEnable + entries(1, torn) + entries(1)), pace);
   enable(dev);
@@ -326,7 +339,8 @@ void check_torn(const char* torn, std::size_t first, unsigned pace) {
   const auto s = slot(dev, 0);
   const std::size_t other = 1 - first;
   EXPECT_FALSE(all_zero(s.subspan(first * kLine, kLine)));
-  EXPECT_TRUE(all_zero(s.subspan(other * kLine, kLine))) << "the other line waits for the next poll, pace " << pace;
+  EXPECT_TRUE(all_zero(s.subspan(other * kLine, kLine)))
+      << "the other line waits for the next poll, pace " << pace;
   EXPECT_TRUE(all_zero(slot(dev, 1))) << "nothing after the torn entry in the same poll";
   EXPECT_THROW(dev.csr_write32(kConsIdx, 1), replay::Error) << "a host that took the half entry";
   EXPECT_THROW(dev.verify_done(), replay::Error);
@@ -334,7 +348,8 @@ void check_torn(const char* torn, std::size_t first, unsigned pace) {
   std::ranges::copy(s, half.begin());
   dev.poll_hook();
   EXPECT_EQ(dev.written(), pace > 1 ? 2U : 1U);
-  EXPECT_TRUE(std::ranges::equal(s.subspan(first * kLine, kLine), std::span(half).subspan(first * kLine, kLine)));
+  EXPECT_TRUE(std::ranges::equal(s.subspan(first * kLine, kLine),
+                                 std::span(half).subspan(first * kLine, kLine)));
   EXPECT_FALSE(all_zero(s.subspan(other * kLine, kLine)));
   EXPECT_EQ(s[kCtrl0], s[kCtrl1]);
   dev.csr_write32(kConsIdx, 1);

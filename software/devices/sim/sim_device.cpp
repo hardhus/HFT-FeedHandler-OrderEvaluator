@@ -36,8 +36,8 @@ struct SimDevice::Impl {
   bool net_hi = false, host_hi = false;
   uint64_t net_count = 0, host_count = 0;
   int tx_ready_pct = 100, mem_ready_pct = 100;
-  // The models watch the ports only after reset: outputs start random (--x-initial unique) and are undefined
-  // until the core's reset_syncs have acted.
+  // The models watch the ports only after reset: outputs start random (--x-initial unique) and are
+  // undefined until the core's reset_syncs have acted.
   bool active = false;
 
   // AXI4-Lite master: the handshakes of the access in progress.
@@ -78,7 +78,8 @@ struct SimDevice::Impl {
     uint8_t tx_keep;
   };
 
-  explicit Impl(const SimConfig& c) : cfg(c), ctx(std::make_unique<VerilatedContext>()), rng(c.seed) {
+  explicit Impl(const SimConfig& c)
+      : cfg(c), ctx(std::make_unique<VerilatedContext>()), rng(c.seed) {
     if (cfg.ring_bytes == 0 || cfg.ring_iova % 4096 != 0) {
       throw SimError("SimDevice: ring memory must be non-empty and 4 KiB aligned");
     }
@@ -135,8 +136,9 @@ struct SimDevice::Impl {
 
   NetSample sample_net() {
     Vhft_core& t = *top;
-    return NetSample{t.s_axis_rx_tvalid && t.s_axis_rx_tready, t.m_axis_tx_tvalid && t.m_axis_tx_tready,
-                     static_cast<bool>(t.m_axis_tx_tlast), t.m_axis_tx_tdata, t.m_axis_tx_tkeep};
+    return NetSample{t.s_axis_rx_tvalid && t.s_axis_rx_tready,
+                     t.m_axis_tx_tvalid && t.m_axis_tx_tready, static_cast<bool>(t.m_axis_tx_tlast),
+                     t.m_axis_tx_tdata, t.m_axis_tx_tkeep};
   }
 
   void write_beat(Burst& b, const HostSample& s) {
@@ -146,7 +148,8 @@ struct SimDevice::Impl {
     }
     const uint64_t all = b.bytes >= 64 ? ~uint64_t{0} : (uint64_t{1} << b.bytes) - 1;
     if ((s.m_wstrb & all) != all) throw SimError("AXI write with a partial strobe at " + hex(a));
-    if (s.m_wlast != (b.beat + 1 == b.beats)) throw SimError("WLAST not on the last beat at " + hex(a));
+    if (s.m_wlast != (b.beat + 1 == b.beats))
+      throw SimError("WLAST not on the last beat at " + hex(a));
     for (unsigned j = 0; j < b.bytes; ++j) {
       const uint32_t word = s.m_wdata.at(j / 4);
       mem[a - cfg.ring_iova + j] = static_cast<std::byte>(word >> (8 * (j % 4)));
@@ -300,10 +303,13 @@ void SimDevice::csr_write32(uint32_t addr, uint32_t value) {
   t.s_axil_wstrb = 0xF;
   t.s_axil_wvalid = 1;
   t.s_axil_bready = 1;
-  for (uint64_t i = 0; i < kTimeoutCycles && !(p.lite_aw && p.lite_w && p.lite_b); ++i) p.run_host(1);
+  for (uint64_t i = 0; i < kTimeoutCycles && !(p.lite_aw && p.lite_w && p.lite_b); ++i)
+    p.run_host(1);
   t.s_axil_bready = 0;
-  if (!(p.lite_aw && p.lite_w && p.lite_b)) throw SimError("CSR write " + hex(addr) + ": no response");
-  if (p.lite_resp != 0) throw SimError("CSR write " + hex(addr) + ": BRESP " + std::to_string(p.lite_resp));
+  if (!(p.lite_aw && p.lite_w && p.lite_b))
+    throw SimError("CSR write " + hex(addr) + ": no response");
+  if (p.lite_resp != 0)
+    throw SimError("CSR write " + hex(addr) + ": BRESP " + std::to_string(p.lite_resp));
 }
 
 uint32_t SimDevice::csr_read32(uint32_t addr) {
@@ -317,7 +323,8 @@ uint32_t SimDevice::csr_read32(uint32_t addr) {
   for (uint64_t i = 0; i < kTimeoutCycles && !(p.lite_ar && p.lite_r); ++i) p.run_host(1);
   t.s_axil_rready = 0;
   if (!(p.lite_ar && p.lite_r)) throw SimError("CSR read " + hex(addr) + ": no response");
-  if (p.lite_resp != 0) throw SimError("CSR read " + hex(addr) + ": RRESP " + std::to_string(p.lite_resp));
+  if (p.lite_resp != 0)
+    throw SimError("CSR read " + hex(addr) + ": RRESP " + std::to_string(p.lite_resp));
   return p.lite_rdata;
 }
 

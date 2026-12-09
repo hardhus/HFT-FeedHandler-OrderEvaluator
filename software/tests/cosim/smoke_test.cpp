@@ -1,11 +1,12 @@
-// Co-simulation smoke test (audit/15 §2.7, S6): runs a vector file from firmware/tb/common/cosim_vectors.py
-// through hft::SimDevice and checks every expected value. The expectations come from the Python models (decision
-// 6); this file only executes and compares. Ring entries are read as host software reads them (both ctrl bytes
-// with the expected phase), through the generated CSR header for every address it needs itself.
+// Co-simulation smoke test (audit/15 §2.7, S6): runs a vector file from
+// firmware/tb/common/cosim_vectors.py through hft::SimDevice and checks every expected value. The
+// expectations come from the Python models (decision 6); this file only executes and compares. Ring
+// entries are read as host software reads them (both ctrl bytes with the expected phase), through
+// the generated CSR header for every address it needs itself.
 //
-// Masked fields (timestamps) are checked for order instead: each one non-decreasing in ring order and between
-// TS_SNAPSHOT of the first and the last snapshot. Every other byte must be equal. After the drain the test runs on
-// and checks that no further entry or frame appears.
+// Masked fields (timestamps) are checked for order instead: each one non-decreasing in ring order
+// and between TS_SNAPSHOT of the first and the last snapshot. Every other byte must be equal. After
+// the drain the test runs on and checks that no further entry or frame appears.
 //
 // Usage: hft_smoke <vector file> [seed]
 #include <cstddef>
@@ -33,7 +34,7 @@ using hft::vectors::parse_mask;
 constexpr std::size_t kEntry = 128;
 constexpr std::size_t kCtrl[2] = {63, 127};
 constexpr uint64_t kDrainCycles = 2'000'000;  // host cycles
-constexpr uint64_t kQuietCycles = 4'000;       // net cycles after the drain with nothing new allowed
+constexpr uint64_t kQuietCycles = 4'000;      // net cycles after the drain with nothing new allowed
 constexpr int kPollReads = 1'000;
 
 #define CSR(member) static_cast<uint32_t>(offsetof(hft_csr_t, member))
@@ -69,7 +70,9 @@ class Runner {
 
   void csr_r(uint32_t a, uint32_t want, uint32_t mask) {
     const uint32_t got = dev_.csr_read32(a);
-    if ((got & mask) != want) fail("CSR " + hexs(a) + " read " + hexs(got) + ", want " + hexs(want) + " mask " + hexs(mask));
+    if ((got & mask) != want)
+      fail("CSR " + hexs(a) + " read " + hexs(got) + ", want " + hexs(want) + " mask " +
+           hexs(mask));
   }
 
   void poll(uint32_t a, uint32_t want, uint32_t mask) {
@@ -103,8 +106,9 @@ class Runner {
       dev_.poll_hook();
     }
     if (got_.size() < entries || dev_.tx_frames().size() < frames) {
-      fail("drain: " + std::to_string(got_.size()) + " entries and " + std::to_string(dev_.tx_frames().size()) +
-           " frames, want " + std::to_string(entries) + " and " + std::to_string(frames));
+      fail("drain: " + std::to_string(got_.size()) + " entries and " +
+           std::to_string(dev_.tx_frames().size()) + " frames, want " + std::to_string(entries) +
+           " and " + std::to_string(frames));
     }
     dev_.run_net_cycles(kQuietCycles);
     if (poll_entry()) fail("an entry after the expected ones: " + to_hex(got_.back()));
@@ -120,8 +124,8 @@ class Runner {
       for (std::size_t i = 0; i < m.size; ++i) got[m.offset + i] = 0;
     }
     if (got != want) {
-      fail("ring entry " + std::to_string(ring_k_) + " (masked fields zeroed)\n got  " + to_hex(got) + "\n want " +
-           to_hex(want));
+      fail("ring entry " + std::to_string(ring_k_) + " (masked fields zeroed)\n got  " +
+           to_hex(got) + "\n want " + to_hex(want));
     }
     ++ring_k_;
   }
@@ -130,21 +134,23 @@ class Runner {
     const auto& frames = dev_.tx_frames();
     if (tx_k_ >= frames.size()) fail("expect_tx " + std::to_string(tx_k_) + ": not sent");
     if (frames[tx_k_] != want) {
-      fail("TX frame " + std::to_string(tx_k_) + "\n got  " + to_hex(frames[tx_k_]) + "\n want " + to_hex(want));
+      fail("TX frame " + std::to_string(tx_k_) + "\n got  " + to_hex(frames[tx_k_]) + "\n want " +
+           to_hex(want));
     }
     ++tx_k_;
   }
 
   void end() {
-    if (ring_k_ != got_.size()) fail(std::to_string(got_.size() - ring_k_) + " entries read and not expected");
+    if (ring_k_ != got_.size())
+      fail(std::to_string(got_.size() - ring_k_) + " entries read and not expected");
     if (tx_k_ != dev_.tx_frames().size()) fail("frames sent and not expected");
     if (ts_.size() < 2) fail("the timestamp check needs two snapshots");
     const uint64_t lo = ts_.front(), hi = ts_.back();
     for (const auto& [name, values] : masked_) {
       for (std::size_t i = 0; i < values.size(); ++i) {
         if (values[i] < lo || values[i] > hi) {
-          fail(name + " " + std::to_string(values[i]) + " outside TS_SNAPSHOT " + std::to_string(lo) + ".." +
-               std::to_string(hi));
+          fail(name + " " + std::to_string(values[i]) + " outside TS_SNAPSHOT " +
+               std::to_string(lo) + ".." + std::to_string(hi));
         }
         if (i && values[i] < values[i - 1]) fail(name + " goes back in ring order");
       }
@@ -171,7 +177,8 @@ class Runner {
     }
     Bytes e(kEntry);
     for (std::size_t i = 0; i < kEntry; ++i) e[i] = static_cast<uint8_t>(mem[base + i]);
-    if (le(e, 16, 4) != (idx & 0xFFFF'FFFF)) fail("entry " + std::to_string(idx) + ": ring_idx " + std::to_string(le(e, 16, 4)));
+    if (le(e, 16, 4) != (idx & 0xFFFF'FFFF))
+      fail("entry " + std::to_string(idx) + ": ring_idx " + std::to_string(le(e, 16, 4)));
     got_.push_back(std::move(e));
     return true;
   }
@@ -209,9 +216,11 @@ int run(const char* path, uint32_t seed) {
       if (c == "csr_w") {
         dev.csr_write32(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))));
       } else if (c == "csr_r") {
-        r.csr_r(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))), static_cast<uint32_t>(num(w.at(3))));
+        r.csr_r(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))),
+                static_cast<uint32_t>(num(w.at(3))));
       } else if (c == "poll") {
-        r.poll(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))), static_cast<uint32_t>(num(w.at(3))));
+        r.poll(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))),
+               static_cast<uint32_t>(num(w.at(3))));
       } else if (c == "tx_ready") {
         dev.set_tx_ready_percent(static_cast<int>(num(w.at(1))));
       } else if (c == "rx") {

@@ -27,7 +27,8 @@ constexpr std::size_t kCtrl[2] = {offsetof(desc::EosEntry, ctrl0), offsetof(desc
 
 std::string describe(const replay::Step& s) {
   std::string what = "ring";
-  if (const auto* w = std::get_if<CsrWrite>(&s.action)) what = std::format("csr_w {:#x} {:#x}", w->addr, w->value);
+  if (const auto* w = std::get_if<CsrWrite>(&s.action))
+    what = std::format("csr_w {:#x} {:#x}", w->addr, w->value);
   if (const auto* r = std::get_if<CsrRead>(&s.action)) what = std::format("csr_r {:#x}", r->addr);
   return std::format("{} (line {})", what, s.line);
 }
@@ -38,7 +39,8 @@ ReplayDevice::ReplayDevice(replay::Script script, unsigned pace)
     : script_(std::move(script)),
       pace_(pace),
       memory_(script_.ring_bytes, kStale),
-      log2_entries_(static_cast<std::size_t>(std::countr_zero(script_.ring_bytes / replay::kEntryBytes))) {
+      log2_entries_(
+          static_cast<std::size_t>(std::countr_zero(script_.ring_bytes / replay::kEntryBytes))) {
   if (pace_ < 1) throw replay::Error("pace must be at least 1");
 }
 
@@ -53,7 +55,8 @@ void ReplayDevice::csr_write32(uint32_t addr, uint32_t value) {
     // 32-bit counts compared by difference: forward by at most the entries not yet freed.
     const auto w = static_cast<uint32_t>(written_);
     if (static_cast<uint32_t>(value - cons_) > static_cast<uint32_t>(w - cons_)) {
-      fail(std::format("CONS_IDX {} moves back or past the {} entries written (was {})", value, written_, cons_));
+      fail(std::format("CONS_IDX {} moves back or past the {} entries written (was {})", value,
+                       written_, cons_));
     }
     cons_ = value;
     return;
@@ -61,13 +64,14 @@ void ReplayDevice::csr_write32(uint32_t addr, uint32_t value) {
   const replay::Step* s = next();
   const auto* want = s ? std::get_if<CsrWrite>(&s->action) : nullptr;
   if (!want || want->addr != addr || want->value != value) {
-    fail(std::format("csr_w {:#x} {:#x}, but the next step is {}", addr, value, s ? describe(*s) : "none (the end)"));
+    fail(std::format("csr_w {:#x} {:#x}, but the next step is {}", addr, value,
+                     s ? describe(*s) : "none (the end)"));
   }
   if (replay::is_ring_enable(addr, value)) {
     const auto it = std::ranges::find_if(memory_, [](std::byte b) { return b != std::byte{0}; });
     if (it != memory_.end()) {
-      fail(std::format("RING_CTRL enable with the ring not zeroed: byte {} is {:#x} (line {})", it - memory_.begin(),
-                       static_cast<unsigned>(*it), s->line));
+      fail(std::format("RING_CTRL enable with the ring not zeroed: byte {} is {:#x} (line {})",
+                       it - memory_.begin(), static_cast<unsigned>(*it), s->line));
     }
   }
   ++cursor_;
@@ -77,7 +81,8 @@ uint32_t ReplayDevice::csr_read32(uint32_t addr) {
   const replay::Step* s = next();
   const auto* want = s ? std::get_if<CsrRead>(&s->action) : nullptr;
   if (!want || want->addr != addr) {
-    fail(std::format("csr_r {:#x}, but the next step is {}", addr, s ? describe(*s) : "none (the end)"));
+    fail(std::format("csr_r {:#x}, but the next step is {}", addr,
+                     s ? describe(*s) : "none (the end)"));
   }
   ++cursor_;
   return want->value;
@@ -86,16 +91,20 @@ uint32_t ReplayDevice::csr_read32(uint32_t addr) {
 Entry ReplayDevice::stamped(const Entry& entry) const {
   Entry e = entry;
   const auto idx = static_cast<uint32_t>(written_);
-  std::memcpy(e.data() + kRingIdx, &idx, sizeof idx);  // little-endian (event_desc.h checks the host)
+  // Little-endian: event_desc.h checks the host.
+  std::memcpy(e.data() + kRingIdx, &idx, sizeof idx);
   const bool phase = ((written_ >> log2_entries_) & 1) == 0;  // 1 on the first pass
-  const auto ctrl = std::byte{static_cast<uint8_t>(desc::kVersion | (phase ? desc::kCtrlPhase : 0))};
+  const auto ctrl =
+      std::byte{static_cast<uint8_t>(desc::kVersion | (phase ? desc::kCtrlPhase : 0))};
   for (std::size_t c : kCtrl) e[c] = ctrl;
   return e;
 }
 
 void ReplayDevice::write_line(const Entry& e, std::size_t line) {
-  const std::size_t slot = static_cast<std::size_t>(written_ & ((uint64_t{1} << log2_entries_) - 1));
-  std::memcpy(memory_.data() + slot * replay::kEntryBytes + line * kLine, e.data() + line * kLine, kLine);
+  const std::size_t slot =
+      static_cast<std::size_t>(written_ & ((uint64_t{1} << log2_entries_) - 1));
+  std::memcpy(memory_.data() + slot * replay::kEntryBytes + line * kLine, e.data() + line * kLine,
+              kLine);
 }
 
 void ReplayDevice::poll_hook() {
@@ -107,7 +116,8 @@ void ReplayDevice::poll_hook() {
       write_line(pending_, ring->torn == RingWrite::Torn::kLine0First ? 1 : 0);
       half_written_ = false;
     } else {
-      if (static_cast<uint32_t>(static_cast<uint32_t>(written_) - cons_) >= (uint32_t{1} << log2_entries_)) {
+      if (static_cast<uint32_t>(static_cast<uint32_t>(written_) - cons_) >=
+          (uint32_t{1} << log2_entries_)) {
         return;  // full: waits for CONS_IDX, as event_ring_writer does
       }
       pending_ = stamped(ring->entry);

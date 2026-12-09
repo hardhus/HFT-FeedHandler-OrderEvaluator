@@ -40,7 +40,8 @@ std::vector<Line> read_lines(std::istream& in) {
 }
 
 uint64_t parse_hex(const std::string& word) {
-  // from_chars takes no sign or prefix; the digit check keeps "+1" and " 1" out, the length check overflow.
+  // from_chars takes no sign or prefix; the digit check keeps "+1" and " 1" out, the length check
+  // overflow.
   for (char c : word) {
     if (!is_hex_digit(c)) throw Error("bad hex number '" + word + "'");
   }
@@ -69,7 +70,8 @@ Mask parse_mask(const std::string& word) {
       if (c < '0' || c > '9') throw Error("bad mask '" + word + "' (offset and size are decimal)");
     }
   }
-  Mask m{word.substr(0, at), whole_number(ofs, 10, "mask offset"), whole_number(size, 10, "mask size")};
+  Mask m{word.substr(0, at), whole_number(ofs, 10, "mask offset"),
+         whole_number(size, 10, "mask size")};
   if (m.size < 1 || m.size > 8) throw Error("bad mask '" + word + "' (size 1 to 8 bytes)");
   return m;
 }

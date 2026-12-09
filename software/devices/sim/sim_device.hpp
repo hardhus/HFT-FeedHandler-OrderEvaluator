@@ -1,12 +1,15 @@
-// hft::SimDevice: HFT_Core under Verilator as an hft::Device (audit/15 §2.7 P10). The C++ loop drives both
-// clocks (net and host, their own periods); bus functional models sit on the core's ports:
-//   - an AXI4-Lite master on s_axil_* (one access at a time, blocking; a response other than OKAY throws);
-//   - an AXI4 write slave on m_axi_hmw_* into host memory (the ring region at ring_iova, AWREADY/WREADY with a
-//     settable pause probability, BRESP OKAY; a write outside the region or with a partial strobe throws);
+// hft::SimDevice: HFT_Core under Verilator as an hft::Device (audit/15 §2.7 P10). The C++ loop
+// drives both clocks (net and host, their own periods); bus functional models sit on the core's
+// ports:
+//   - an AXI4-Lite master on s_axil_* (one access at a time, blocking; a response other than
+//     OKAY throws);
+//   - an AXI4 write slave on m_axi_hmw_* into host memory (the ring region at ring_iova,
+//     AWREADY/WREADY with a settable pause probability, BRESP OKAY; a write outside the region
+//     or with a partial strobe throws);
 //   - an AXI4-Stream frame injector on s_axis_rx_* (tuser on the last beat = bad FCS);
 //   - a frame capture on m_axis_tx_* (TREADY with a settable probability).
-// Inputs change right after the rising edge of their clock; handshakes are the values before that edge.
-// Verilator is hidden behind the implementation (no Verilator header here).
+// Inputs change right after the rising edge of their clock; handshakes are the values before that
+// edge. Verilator is hidden behind the implementation (no Verilator header here).
 #pragma once
 
 #include <cstdint>
@@ -45,8 +48,8 @@ class SimDevice final : public Device {
   uint64_t ring_iova() const override;
   void poll_hook() override;  // one host clock cycle
 
-  // Simulation only.
-  void rx_frame(std::span<const uint8_t> frame, bool bad_fcs);  // returns once the last beat is taken
+  // Simulation only. rx_frame returns once the last beat is taken.
+  void rx_frame(std::span<const uint8_t> frame, bool bad_fcs);
   void run_net_cycles(uint64_t n);
   void run_host_cycles(uint64_t n);
   void set_tx_ready_percent(int percent);

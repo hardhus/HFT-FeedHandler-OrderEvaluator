@@ -1,5 +1,5 @@
+# C++ style (audit/19 decision 1): Google, 2-space indent, 100 columns (as the SystemVerilog side's Verible limit).
+# clang-format is pinned in uv.lock (decision 2), so the output is the same everywhere. include/gen/ is generated and
+# not formatted.
 BasedOnStyle: Google
-IndentWidth: 4
 ColumnLimit: 100
-AllowShortFunctionsOnASingleLine: Inline
-BreakBeforeBraces: Attach
