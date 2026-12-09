@@ -8,13 +8,16 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <stdexcept>
 #include <tuple>
 #include <variant>
 #include <vector>
 
+#include "gen/event_desc.h"
 #include "gen/hft_csr.h"
 #include "replay_device.hpp"
 #include "replay_script.hpp"
@@ -23,7 +26,8 @@ namespace hft {
 namespace {
 
 constexpr uint32_t kConsIdx = offsetof(hft_csr_t, RING.CONS_IDX);
-constexpr std::size_t kCtrl[2] = {offsetof(desc::EosEntry, ctrl0), offsetof(desc::EosEntry, ctrl1)};
+constexpr std::array<std::size_t, 2> kCtrl = {offsetof(desc::EosEntry, ctrl0),
+                                              offsetof(desc::EosEntry, ctrl1)};
 
 replay::Script load() {
   std::ifstream in(HFT_REPLAY_VECTORS);
@@ -83,7 +87,9 @@ TEST_P(ReplayVectors, MemoryHoldsThePythonModelsEntriesThroughTheWrap) {
           static_cast<uint8_t>(script.expect_ring[k][kCtrl[0]]) & desc::kCtrlPhase;
       const std::size_t first =
           (static_cast<uint8_t>(s[kCtrl[0]]) & desc::kCtrlPhase) == want_phase ? 0 : 1;
-      torn.push_back({k, first, static_cast<uint8_t>(s[kCtrl[1 - first]])});
+      torn.push_back({.entry = k,
+                      .first_line = first,
+                      .stale_ctrl = static_cast<uint8_t>(s[kCtrl[1 - first]])});
     }
   }
   dev.verify_done();

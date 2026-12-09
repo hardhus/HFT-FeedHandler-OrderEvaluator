@@ -1,0 +1,61 @@
+# clang-tidy gate (audit/19 S5), pinned in uv.lock. Checks that prevent mistakes or make the code clearer are on and
+# every finding is an error; a check is off only with its reason here.
+#
+# Off:
+#   modernize-use-trailing-return-type   Google style does not use trailing return types.
+#   readability-braces-around-statements Google style allows a one-line if without braces.
+#   readability-identifier-length        short names (i, e, s) in small scopes are the Google norm.
+#   readability-magic-numbers,           byte offsets, bit widths and test values read best as numbers; the
+#   cppcoreguidelines-avoid-magic-numbers  protocol's constants come named from the generated headers.
+#   cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
+#   cppcoreguidelines-pro-bounds-constant-array-index
+#                                        ask .at() for every [] (with a non-constant index, for the second): an
+#                                        exception, and slow on the hot path. Bounds are checked by the sanitizer
+#                                        build (-D_GLIBCXX_ASSERTIONS, ASan) instead.
+#   cppcoreguidelines-pro-bounds-pointer-arithmetic
+#                                        base + offset into the ring memory is what the ring code does.
+#   bugprone-easily-swappable-parameters csr_write32(addr, value) and its kind are the Device interface's design.
+#   readability-trailing-comma           layout is clang-format's; a trailing comma only steers it.
+#
+# Off in one place, with its reason there (a NOLINT always names its check and says why):
+#   readability-implicit-bool-conversion in sim_device.cpp (Verilator's 1-bit ports are uint8_t),
+#   misc-const-correctness on smoke_test.cpp's main (argv's type is fixed),
+#   modernize-use-string-view on replay_device_test.cpp's two script lines (joined with operator+).
+#
+# Tuned:
+#   readability-implicit-bool-conversion pointer conditions allowed; an integer is compared (!= 0) explicitly.
+#   misc-include-cleaner                 each file includes what it uses; GoogleTest's internal headers are not
+#                                        named (tests include gtest/gtest.h only).
+#   readability-function-cognitive-complexity
+#                                        macro bodies not counted: each EXPECT_* expands into branches of its own.
+#   misc-non-private-member-variables-in-classes
+#                                        a type whose members are all public (plain data, a pimpl) is fine; the
+#                                        check is for mixed visibility.
+#   bugprone-signed-bitwise              a positive literal (x & 15, 1 << 7) is not a signed operand to worry about.
+Checks: >
+  -*,
+  bugprone-*,
+  cppcoreguidelines-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  readability-*,
+  -modernize-use-trailing-return-type,
+  -readability-braces-around-statements,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -bugprone-easily-swappable-parameters,
+  -readability-trailing-comma
+WarningsAsErrors: '*'
+# This project's headers; the generated ones (include/gen/) and third-party code are not checked.
+HeaderFilterRegex: 'software/(devices|include/hft|tests)/'
+CheckOptions:
+  readability-implicit-bool-conversion.AllowPointerConditions: true
+  misc-include-cleaner.IgnoreHeaders: 'gtest/.*;gmock/.*'
+  readability-function-cognitive-complexity.IgnoreMacros: true
+  misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
+  bugprone-signed-bitwise.IgnorePositiveIntegerLiterals: true

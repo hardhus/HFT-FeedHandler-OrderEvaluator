@@ -32,6 +32,7 @@
 #include <string>
 #include <vector>
 
+#include "gen/event_desc.h"
 #include "hft/device.hpp"
 #include "replay_script.hpp"
 
@@ -54,21 +55,21 @@ class ReplayDevice final : public Device {
   void csr_write32(uint32_t addr, uint32_t value) override;
   uint32_t csr_read32(uint32_t addr) override;
   std::span<std::byte> event_ring_memory() override { return memory_; }
-  uint64_t ring_iova() const override { return script_.ring_iova; }
+  [[nodiscard]] uint64_t ring_iova() const override { return script_.ring_iova; }
   void poll_hook() override;
 
   // Throws unless every step was played (no entry left half written).
   void verify_done() const;
 
   // Entries in memory whole; the last CONS_IDX written.
-  uint64_t written() const { return written_; }
-  uint32_t cons_idx() const { return cons_; }
+  [[nodiscard]] uint64_t written() const { return written_; }
+  [[nodiscard]] uint32_t cons_idx() const { return cons_; }
 
  private:
-  [[noreturn]] void fail(const std::string& what) const;
-  const replay::Step* next() const;
-  void write_line(const replay::Entry& stamped, std::size_t line);
-  replay::Entry stamped(const replay::Entry& entry) const;
+  [[noreturn]] static void fail(const std::string& what);
+  [[nodiscard]] const replay::Step* next() const;
+  void write_line(const replay::Entry& entry, std::size_t line);
+  [[nodiscard]] replay::Entry stamped(const replay::Entry& entry) const;
 
   replay::Script script_;
   unsigned pace_;

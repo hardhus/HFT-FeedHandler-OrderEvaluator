@@ -9,16 +9,22 @@
 // the drain the test runs on and checks that no further entry or frame appears.
 //
 // Usage: hft_smoke <vector file> [seed]
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <fstream>
+#include <ios>
 #include <map>
+#include <print>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "gen/event_desc.h"
 #include "gen/hft_csr.h"
 #include "sim_device.hpp"
 #include "vectors.hpp"
@@ -32,12 +38,14 @@ using hft::vectors::parse_hex;
 using hft::vectors::parse_mask;
 
 constexpr std::size_t kEntry = 128;
-constexpr std::size_t kCtrl[2] = {63, 127};
+constexpr std::array<std::size_t, 2> kCtrl = {offsetof(hft::desc::EosEntry, ctrl0),
+                                              offsetof(hft::desc::EosEntry, ctrl1)};
 constexpr uint64_t kDrainCycles = 2'000'000;  // host cycles
 constexpr uint64_t kQuietCycles = 4'000;      // net cycles after the drain with nothing new allowed
 constexpr int kPollReads = 1'000;
 
-#define CSR(member) static_cast<uint32_t>(offsetof(hft_csr_t, member))
+// A CSR address from its offsetof in the generated map.
+constexpr uint32_t csr(std::size_t offset) { return static_cast<uint32_t>(offset); }
 
 struct Failure : std::runtime_error {
   using std::runtime_error::runtime_error;
@@ -48,9 +56,9 @@ uint64_t num(const std::string& s) { return parse_hex(s); }
 std::string to_hex(const Bytes& b) {
   static const char* d = "0123456789abcdef";
   std::string s;
-  for (uint8_t x : b) {
-    s += d[x >> 4];
-    s += d[x & 15];
+  for (const uint8_t x : b) {
+    s += d[x / 16];
+    s += d[x % 16];
   }
   return s;
 }
@@ -63,13 +71,13 @@ uint64_t le(const Bytes& b, std::size_t ofs, std::size_t n) {
 
 class Runner {
  public:
-  explicit Runner(hft::SimDevice& dev) : dev_(dev) {
-    const auto mem = dev_.event_ring_memory();
+  explicit Runner(hft::SimDevice& dev) : dev_(&dev) {
+    const auto mem = dev_->event_ring_memory();
     slots_ = mem.size() / kEntry;
   }
 
   void csr_r(uint32_t a, uint32_t want, uint32_t mask) {
-    const uint32_t got = dev_.csr_read32(a);
+    const uint32_t got = dev_->csr_read32(a);
     if ((got & mask) != want)
       fail("CSR " + hexs(a) + " read " + hexs(got) + ", want " + hexs(want) + " mask " +
            hexs(mask));
@@ -77,19 +85,19 @@ class Runner {
 
   void poll(uint32_t a, uint32_t want, uint32_t mask) {
     for (int i = 0; i < kPollReads; ++i) {
-      if ((dev_.csr_read32(a) & mask) == want) return;
+      if ((dev_->csr_read32(a) & mask) == want) return;
     }
     fail("CSR " + hexs(a) + " never read " + hexs(want) + " under mask " + hexs(mask));
   }
 
   // The STATS snapshot protocol (core README), then TS_SNAPSHOT.
   void snapshot() {
-    const uint32_t before = dev_.csr_read32(CSR(STATS.STATS_SEQ));
-    dev_.csr_write32(CSR(STATS.STATS_CTRL), 1);
+    const uint32_t before = dev_->csr_read32(csr(offsetof(hft_csr_t, STATS.STATS_SEQ)));
+    dev_->csr_write32(csr(offsetof(hft_csr_t, STATS.STATS_CTRL)), 1);
     for (int i = 0; i < kPollReads; ++i) {
-      if (dev_.csr_read32(CSR(STATS.STATS_SEQ)) != before) {
-        const uint64_t lo = dev_.csr_read32(CSR(GLOBAL.TS_SNAPSHOT.LO));
-        const uint64_t hi = dev_.csr_read32(CSR(GLOBAL.TS_SNAPSHOT.HI));
+      if (dev_->csr_read32(csr(offsetof(hft_csr_t, STATS.STATS_SEQ))) != before) {
+        const uint64_t lo = dev_->csr_read32(csr(offsetof(hft_csr_t, GLOBAL.TS_SNAPSHOT.LO)));
+        const uint64_t hi = dev_->csr_read32(csr(offsetof(hft_csr_t, GLOBAL.TS_SNAPSHOT.HI)));
         ts_.push_back(hi << 32 | lo);
         return;
       }
@@ -102,17 +110,17 @@ class Runner {
     for (uint64_t i = 0; i < kDrainCycles; ++i) {
       while (got_.size() < entries && poll_entry()) {
       }
-      if (got_.size() >= entries && dev_.tx_frames().size() >= frames) break;
-      dev_.poll_hook();
+      if (got_.size() >= entries && dev_->tx_frames().size() >= frames) break;
+      dev_->poll_hook();
     }
-    if (got_.size() < entries || dev_.tx_frames().size() < frames) {
+    if (got_.size() < entries || dev_->tx_frames().size() < frames) {
       fail("drain: " + std::to_string(got_.size()) + " entries and " +
-           std::to_string(dev_.tx_frames().size()) + " frames, want " + std::to_string(entries) +
+           std::to_string(dev_->tx_frames().size()) + " frames, want " + std::to_string(entries) +
            " and " + std::to_string(frames));
     }
-    dev_.run_net_cycles(kQuietCycles);
+    dev_->run_net_cycles(kQuietCycles);
     if (poll_entry()) fail("an entry after the expected ones: " + to_hex(got_.back()));
-    if (dev_.tx_frames().size() != frames) fail("a frame after the expected ones");
+    if (dev_->tx_frames().size() != frames) fail("a frame after the expected ones");
   }
 
   void expect_ring(const Bytes& want, const std::vector<Mask>& masks) {
@@ -131,7 +139,7 @@ class Runner {
   }
 
   void expect_tx(const Bytes& want) {
-    const auto& frames = dev_.tx_frames();
+    const auto& frames = dev_->tx_frames();
     if (tx_k_ >= frames.size()) fail("expect_tx " + std::to_string(tx_k_) + ": not sent");
     if (frames[tx_k_] != want) {
       fail("TX frame " + std::to_string(tx_k_) + "\n got  " + to_hex(frames[tx_k_]) + "\n want " +
@@ -143,16 +151,17 @@ class Runner {
   void end() {
     if (ring_k_ != got_.size())
       fail(std::to_string(got_.size() - ring_k_) + " entries read and not expected");
-    if (tx_k_ != dev_.tx_frames().size()) fail("frames sent and not expected");
+    if (tx_k_ != dev_->tx_frames().size()) fail("frames sent and not expected");
     if (ts_.size() < 2) fail("the timestamp check needs two snapshots");
-    const uint64_t lo = ts_.front(), hi = ts_.back();
+    const uint64_t lo = ts_.front();
+    const uint64_t hi = ts_.back();
     for (const auto& [name, values] : masked_) {
       for (std::size_t i = 0; i < values.size(); ++i) {
         if (values[i] < lo || values[i] > hi) {
           fail(name + " " + std::to_string(values[i]) + " outside TS_SNAPSHOT " +
                std::to_string(lo) + ".." + std::to_string(hi));
         }
-        if (i && values[i] < values[i - 1]) fail(name + " goes back in ring order");
+        if (i > 0 && values[i] < values[i - 1]) fail(name + " goes back in ring order");
       }
     }
   }
@@ -168,12 +177,13 @@ class Runner {
 
   // The next entry if both ctrl bytes show the expected phase (the NVMe pattern, host rule 2).
   bool poll_entry() {
-    const auto mem = dev_.event_ring_memory();
+    const auto mem = dev_->event_ring_memory();
     const std::size_t idx = got_.size();
     const std::size_t base = (idx % slots_) * kEntry;
-    const uint8_t phase = (idx / slots_) % 2 ? 0 : 1;
-    for (std::size_t c : kCtrl) {
-      if ((static_cast<uint8_t>(mem[base + c]) >> 7) != phase) return false;
+    const bool phase = (idx / slots_) % 2 == 0;  // 1 on the first pass
+    for (const std::size_t c : kCtrl) {
+      if (((mem[base + c] & std::byte{hft::desc::kCtrlPhase}) != std::byte{0}) != phase)
+        return false;
     }
     Bytes e(kEntry);
     for (std::size_t i = 0; i < kEntry; ++i) e[i] = static_cast<uint8_t>(mem[base + i]);
@@ -183,7 +193,7 @@ class Runner {
     return true;
   }
 
-  hft::SimDevice& dev_;
+  hft::SimDevice* dev_;  // not owned
   std::size_t slots_ = 0;
   std::vector<Bytes> got_;
   std::size_t ring_k_ = 0, tx_k_ = 0;
@@ -246,30 +256,36 @@ int run(const char* path, uint32_t seed) {
         throw Failure("unknown command " + c);
       }
     } catch (const std::exception& e) {
-      std::fprintf(stderr, "%s: line %zu (%s): %s\n", path, lines[i].number, c.c_str(), e.what());
+      std::println(stderr, "{}: line {} ({}): {}", path, lines[i].number, c, e.what());
       return 1;
     }
   }
   if (!ended) {
-    std::fprintf(stderr, "%s: no end line\n", path);
+    std::println(stderr, "{}: no end line", path);
     return 1;
   }
-  std::printf("cosim smoke: PASS (%zu lines, %llu net cycles, %zu TX frames)\n", lines.size(),
-              static_cast<unsigned long long>(dev.net_cycles()), dev.tx_frames().size());
+  std::println("cosim smoke: PASS ({} lines, {} net cycles, {} TX frames)", lines.size(),
+               dev.net_cycles(), dev.tx_frames().size());
   return 0;
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
-  if (argc < 2) {
-    std::fprintf(stderr, "usage: %s <vector file> [seed]\n", argv[0]);
-    return 2;
-  }
+// main's signature is fixed: argv cannot be declared const.
+// Nothing escapes it: the handlers write with fputs, which does not throw.
+int main(int argc, char** argv) {  // NOLINT(misc-const-correctness)
   try {
-    return run(argv[1], argc > 2 ? static_cast<uint32_t>(std::stoul(argv[2])) : 1u);
+    if (argc < 2) {
+      std::println(stderr, "usage: {} <vector file> [seed]", argv[0]);
+      return 2;
+    }
+    return run(argv[1], argc > 2 ? static_cast<uint32_t>(std::stoul(argv[2])) : 1U);
   } catch (const std::exception& e) {
-    std::fprintf(stderr, "cosim smoke: %s\n", e.what());
-    return 1;
+    std::fputs("cosim smoke: ", stderr);
+    std::fputs(e.what(), stderr);
+    std::fputs("\n", stderr);
+  } catch (...) {
+    std::fputs("cosim smoke: unknown exception\n", stderr);
   }
+  return 1;
 }

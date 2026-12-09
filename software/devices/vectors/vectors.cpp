@@ -2,8 +2,14 @@
 #include "vectors.hpp"
 
 #include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <istream>
 #include <sstream>
+#include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 namespace hft::vectors {
 
@@ -34,7 +40,7 @@ std::vector<Line> read_lines(std::istream& in) {
     std::istringstream s(text);
     std::vector<std::string> words;
     for (std::string w; s >> w;) words.push_back(std::move(w));
-    if (!words.empty()) out.push_back(Line{number, std::move(words)});
+    if (!words.empty()) out.push_back(Line{.number = number, .words = std::move(words)});
   }
   return out;
 }
@@ -42,7 +48,7 @@ std::vector<Line> read_lines(std::istream& in) {
 uint64_t parse_hex(const std::string& word) {
   // from_chars takes no sign or prefix; the digit check keeps "+1" and " 1" out, the length check
   // overflow.
-  for (char c : word) {
+  for (const char c : word) {
     if (!is_hex_digit(c)) throw Error("bad hex number '" + word + "'");
   }
   if (word.size() > 16) throw Error("hex number '" + word + "' wider than 64 bits");
@@ -50,7 +56,7 @@ uint64_t parse_hex(const std::string& word) {
 }
 
 std::vector<uint8_t> parse_bytes(const std::string& word) {
-  if (word.size() % 2) throw Error("odd number of hex digits in '" + word + "'");
+  if (word.size() % 2 != 0) throw Error("odd number of hex digits in '" + word + "'");
   std::vector<uint8_t> out(word.size() / 2);
   for (std::size_t i = 0; i < out.size(); ++i) {
     out[i] = static_cast<uint8_t>(parse_hex(word.substr(2 * i, 2)));
@@ -64,14 +70,16 @@ Mask parse_mask(const std::string& word) {
   if (at == std::string::npos || at == 0 || colon == std::string::npos) {
     throw Error("bad mask '" + word + "' (want <name>@<offset>:<size>)");
   }
-  const std::string ofs = word.substr(at + 1, colon - at - 1), size = word.substr(colon + 1);
+  const std::string ofs = word.substr(at + 1, colon - at - 1);
+  const std::string size = word.substr(colon + 1);
   for (const std::string* p : {&ofs, &size}) {
-    for (char c : *p) {
+    for (const char c : *p) {
       if (c < '0' || c > '9') throw Error("bad mask '" + word + "' (offset and size are decimal)");
     }
   }
-  Mask m{word.substr(0, at), whole_number(ofs, 10, "mask offset"),
-         whole_number(size, 10, "mask size")};
+  Mask m{.name = word.substr(0, at),
+         .offset = whole_number(ofs, 10, "mask offset"),
+         .size = whole_number(size, 10, "mask size")};
   if (m.size < 1 || m.size > 8) throw Error("bad mask '" + word + "' (size 1 to 8 bytes)");
   return m;
 }

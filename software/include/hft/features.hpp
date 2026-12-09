@@ -43,7 +43,7 @@
 #endif
 
 // Hints on the hot path.
-#if !defined(__has_cpp_attribute)
+#ifndef __has_cpp_attribute
 #error "__has_cpp_attribute is missing"
 #elif __has_cpp_attribute(assume) < 202207L
 #error "the [[assume]] attribute (__has_cpp_attribute(assume) >= 202207) is missing"

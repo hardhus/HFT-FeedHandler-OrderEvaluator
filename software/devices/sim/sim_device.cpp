@@ -2,12 +2,24 @@
 #include "sim_device.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <deque>
+#include <ios>
+#include <memory>
 #include <random>
+#include <span>
 #include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "Vhft_core.h"
 #include "verilated.h"
+
+// Verilator gives 1-bit ports the type uint8_t (CData); they are read as bool and written from bool
+// throughout this file, so the conversion is implicit here only (software/.clang-tidy).
+// NOLINTBEGIN(readability-implicit-bool-conversion)
 
 namespace hft {
 namespace {
@@ -105,10 +117,10 @@ struct SimDevice::Impl {
     t.eval();
   }
 
-  bool roll(int pct) { return pct >= 100 || (pct > 0 && static_cast<int>(rng() % 100) < pct); }
+  bool roll(int pct) { return pct >= 100 || (pct > 0 && std::cmp_less(rng() % 100, pct)); }
 
-  HostSample sample_host() {
-    Vhft_core& t = *top;
+  [[nodiscard]] HostSample sample_host() const {
+    const Vhft_core& t = *top;
     HostSample s{};
     s.aw = t.s_axil_awvalid && t.s_axil_awready;
     s.w = t.s_axil_wvalid && t.s_axil_wready;
@@ -134,15 +146,17 @@ struct SimDevice::Impl {
     return s;
   }
 
-  NetSample sample_net() {
-    Vhft_core& t = *top;
-    return NetSample{t.s_axis_rx_tvalid && t.s_axis_rx_tready,
-                     t.m_axis_tx_tvalid && t.m_axis_tx_tready, static_cast<bool>(t.m_axis_tx_tlast),
-                     t.m_axis_tx_tdata, t.m_axis_tx_tkeep};
+  [[nodiscard]] NetSample sample_net() const {
+    const Vhft_core& t = *top;
+    return NetSample{.rx = t.s_axis_rx_tvalid && t.s_axis_rx_tready,
+                     .tx = t.m_axis_tx_tvalid && t.m_axis_tx_tready,
+                     .tx_last = static_cast<bool>(t.m_axis_tx_tlast),
+                     .tx_data = t.m_axis_tx_tdata,
+                     .tx_keep = t.m_axis_tx_tkeep};
   }
 
   void write_beat(Burst& b, const HostSample& s) {
-    const uint64_t a = b.addr + uint64_t{b.beat} * b.bytes;
+    const uint64_t a = b.addr + (uint64_t{b.beat} * b.bytes);
     if (a < cfg.ring_iova || a + b.bytes > cfg.ring_iova + mem.size()) {
       throw SimError("AXI write outside the ring memory at " + hex(a));
     }
@@ -180,7 +194,9 @@ struct SimDevice::Impl {
       lite_rdata = s.rdata;
       lite_resp = s.rresp;
     }
-    if (s.m_aw) bursts.push_back(Burst{s.m_awaddr, s.m_awlen + 1, 1u << s.m_awsize});
+    if (s.m_aw)
+      bursts.push_back(
+          Burst{.addr = s.m_awaddr, .beats = s.m_awlen + 1, .bytes = 1U << s.m_awsize});
     if (s.m_w) {
       if (bursts.empty()) throw SimError("AXI W beat taken with no burst address");
       write_beat(bursts.front(), s);
@@ -209,7 +225,7 @@ struct SimDevice::Impl {
     for (std::size_t j = 0; j < n; ++j) data |= uint64_t{rx_bytes[rx_pos + j]} << (8 * j);
     const bool last = rx_pos + n == rx_bytes.size();
     t.s_axis_rx_tdata = data;
-    t.s_axis_rx_tkeep = static_cast<uint8_t>((1u << n) - 1);
+    t.s_axis_rx_tkeep = static_cast<uint8_t>((1U << n) - 1);
     t.s_axis_rx_tlast = last;
     t.s_axis_rx_tuser = last && rx_bad;
     t.s_axis_rx_tvalid = 1;
@@ -224,8 +240,8 @@ struct SimDevice::Impl {
     drive_rx();
     if (s.tx) {
       unsigned n = 0;
-      while (n < 8 && (s.tx_keep >> n & 1)) ++n;
-      if (s.tx_keep != ((1u << n) - 1)) throw SimError("TX beat with a non-contiguous tkeep");
+      while (n < 8 && ((static_cast<unsigned>(s.tx_keep) >> n) & 1U)) ++n;
+      if (s.tx_keep != ((1U << n) - 1)) throw SimError("TX beat with a non-contiguous tkeep");
       for (unsigned j = 0; j < n; ++j) tx_cur.push_back(static_cast<uint8_t>(s.tx_data >> (8 * j)));
       if (s.tx_last) {
         tx_done.push_back(std::move(tx_cur));
@@ -239,8 +255,10 @@ struct SimDevice::Impl {
   void step() {
     const uint64_t now = std::min(next_net, next_host);
     ctx->time(now);
-    const bool net_edge = next_net == now, host_edge = next_host == now;
-    const bool net_rise = net_edge && !net_hi, host_rise = host_edge && !host_hi;
+    const bool net_edge = next_net == now;
+    const bool host_edge = next_host == now;
+    const bool net_rise = net_edge && !net_hi;
+    const bool host_rise = host_edge && !host_hi;
     NetSample sn{};
     HostSample sh{};
     if (net_rise && active) sn = sample_net();
@@ -353,3 +371,4 @@ bool SimDevice::irq() const { return p_->top->irq; }
 uint64_t SimDevice::net_cycles() const { return p_->net_count; }
 
 }  // namespace hft
+// NOLINTEND(readability-implicit-bool-conversion)

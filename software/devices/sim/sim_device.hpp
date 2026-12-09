@@ -41,11 +41,13 @@ class SimDevice final : public Device {
   ~SimDevice() override;
   SimDevice(const SimDevice&) = delete;
   SimDevice& operator=(const SimDevice&) = delete;
+  SimDevice(SimDevice&&) = delete;
+  SimDevice& operator=(SimDevice&&) = delete;
 
   void csr_write32(uint32_t addr, uint32_t value) override;
   uint32_t csr_read32(uint32_t addr) override;
   std::span<std::byte> event_ring_memory() override;
-  uint64_t ring_iova() const override;
+  [[nodiscard]] uint64_t ring_iova() const override;
   void poll_hook() override;  // one host clock cycle
 
   // Simulation only. rx_frame returns once the last beat is taken.
@@ -54,9 +56,9 @@ class SimDevice final : public Device {
   void run_host_cycles(uint64_t n);
   void set_tx_ready_percent(int percent);
   void set_mem_ready_percent(int percent);
-  const std::vector<std::vector<uint8_t>>& tx_frames() const;
-  bool irq() const;
-  uint64_t net_cycles() const;
+  [[nodiscard]] const std::vector<std::vector<uint8_t>>& tx_frames() const;
+  [[nodiscard]] bool irq() const;
+  [[nodiscard]] uint64_t net_cycles() const;
 
  private:
   struct Impl;

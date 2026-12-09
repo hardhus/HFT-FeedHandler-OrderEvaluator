@@ -3,9 +3,15 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <istream>
 #include <string>
+#include <utility>
 
+#include "gen/event_desc.h"
 #include "gen/hft_csr.h"
+#include "vectors.hpp"
 
 namespace hft::replay {
 
@@ -41,8 +47,8 @@ Entry entry(const std::string& word) {
   return e;
 }
 
-// ReplayDevice stamps ring_idx and the ctrl bytes; a value there means a stamped entry was given by
-// mistake.
+// ReplayDevice stamps ring_idx and the ctrl bytes; a value there means a stamped entry was given
+// by mistake.
 void check_unstamped(const Entry& e) {
   const auto idx = offsetof(hft::desc::EosEntry, ring_idx);
   const bool idx_zero = std::all_of(e.begin() + idx, e.begin() + idx + sizeof(uint32_t),
@@ -55,7 +61,7 @@ void check_unstamped(const Entry& e) {
 
 RingWrite ring_write(const vectors::Line& l) {
   if (l.words.size() != 2 && l.words.size() != 4) throw Error("ring takes <entry> [torn <0|1>]");
-  RingWrite w{entry(l.words[1]), RingWrite::Torn::kNone};
+  RingWrite w{.entry = entry(l.words[1]), .torn = RingWrite::Torn::kNone};
   if (l.words.size() == 4) {
     if (l.words[2] != "torn" || (l.words[3] != "0" && l.words[3] != "1")) {
       throw Error("ring takes <entry> [torn <0|1>]");
@@ -70,62 +76,85 @@ void memory(const vectors::Line& l, Script& s) {
   want_args(l, 2);
   s.ring_iova = vectors::parse_hex(l.words[1]);
   const uint64_t bytes = vectors::parse_hex(l.words[2]);
-  if (s.ring_iova % kRingAlign) throw Error("the ring is not 4 KiB aligned");
+  if (s.ring_iova % kRingAlign != 0) throw Error("the ring is not 4 KiB aligned");
   const uint64_t n = bytes / kEntryBytes;
-  if (bytes % kEntryBytes || !std::has_single_bit(n) || n < kMinEntries || n > kMaxEntries) {
+  if (bytes % kEntryBytes != 0 || !std::has_single_bit(n) || n < kMinEntries || n > kMaxEntries) {
     throw Error("the ring must be 2^4 to 2^20 entries of 128 bytes");
   }
   s.ring_bytes = static_cast<std::size_t>(bytes);
 }
 
+// The reader's state across lines: the script so far, and the rules that span lines.
+class Reader {
+ public:
+  // One line; `first`: it is the file's first non-empty line.
+  void take(const vectors::Line& l, bool first) {
+    const std::string& c = l.words[0];
+    if (ended_) throw Error("a line after end");
+    if (first != (c == "memory")) {
+      throw Error(first ? "the first line must be memory" : "memory only as the first line");
+    }
+    if (c == "memory") {
+      memory(l, script_);
+    } else if (c == "csr_w") {
+      csr_w(l);
+    } else if (c == "csr_r") {
+      want_args(l, 2);
+      script_.steps.push_back(
+          {.line = l.number, .action = CsrRead{.addr = u32(l.words[1]), .value = u32(l.words[2])}});
+    } else if (c == "ring") {
+      if (!enabled_) throw Error("a ring entry before the RING_CTRL enable");
+      script_.steps.push_back({.line = l.number, .action = ring_write(l)});
+    } else if (c == "expect_ring") {
+      want_args(l, 1);
+      script_.expect_ring.push_back(entry(l.words[1]));
+    } else if (c == "end") {
+      want_args(l, 0);
+      ended_ = true;
+    } else {
+      throw Error("unknown command");
+    }
+  }
+
+  Script finish() {
+    if (!ended_) throw Error("no end line");
+    return std::move(script_);
+  }
+
+ private:
+  void csr_w(const vectors::Line& l) {
+    want_args(l, 2);
+    const CsrWrite w{.addr = u32(l.words[1]), .value = u32(l.words[2])};
+    if (is_ring_enable(w.addr, w.value)) {
+      if (enabled_) throw Error("a second ring enable (one ring run per script)");
+      enabled_ = true;
+    }
+    script_.steps.push_back({.line = l.number, .action = w});
+  }
+
+  Script script_;
+  bool ended_ = false;
+  bool enabled_ = false;
+};
+
 }  // namespace
 
 bool is_ring_enable(uint32_t addr, uint32_t value) {
-  return addr == kRingCtrl && (value & HFT_CSR__RING__RING_CTRL__ENABLE_bm);
+  return addr == kRingCtrl && (value & HFT_CSR__RING__RING_CTRL__ENABLE_bm) != 0;
 }
 
 Script read_script(std::istream& in) {
   const auto lines = vectors::read_lines(in);
-  Script s;
-  bool ended = false, enabled = false;
+  Reader r;
   for (std::size_t i = 0; i < lines.size(); ++i) {
-    const auto& l = lines[i];
-    const std::string& c = l.words[0];
     try {
-      if (ended) throw Error("a line after end");
-      if (i == 0 && c != "memory") throw Error("the first line must be memory");
-      if (c == "memory") {
-        if (i != 0) throw Error("memory only as the first line");
-        memory(l, s);
-      } else if (c == "csr_w") {
-        want_args(l, 2);
-        const CsrWrite w{u32(l.words[1]), u32(l.words[2])};
-        if (is_ring_enable(w.addr, w.value)) {
-          if (enabled) throw Error("a second ring enable (one ring run per script)");
-          enabled = true;
-        }
-        s.steps.push_back({l.number, w});
-      } else if (c == "csr_r") {
-        want_args(l, 2);
-        s.steps.push_back({l.number, CsrRead{u32(l.words[1]), u32(l.words[2])}});
-      } else if (c == "ring") {
-        if (!enabled) throw Error("a ring entry before the RING_CTRL enable");
-        s.steps.push_back({l.number, ring_write(l)});
-      } else if (c == "expect_ring") {
-        want_args(l, 1);
-        s.expect_ring.push_back(entry(l.words[1]));
-      } else if (c == "end") {
-        want_args(l, 0);
-        ended = true;
-      } else {
-        throw Error("unknown command");
-      }
+      r.take(lines[i], i == 0);
     } catch (const Error& e) {
-      throw Error("line " + std::to_string(l.number) + " (" + c + "): " + e.what());
+      throw Error("line " + std::to_string(lines[i].number) + " (" + lines[i].words[0] +
+                  "): " + e.what());
     }
   }
-  if (!ended) throw Error("no end line");
-  return s;
+  return r.finish();
 }
 
 }  // namespace hft::replay

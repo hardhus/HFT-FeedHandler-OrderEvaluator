@@ -78,7 +78,8 @@ sv-files:
     { files_of xilinx.f; files_of sva.f; files_of sva_core.f; files_of sva_csr.f; ls firmware/tb/sv/*.sv; } | sed 's/^/style /'
 
 # Lint gate (blocking): Verilator -Wall per module, Verible rules (.rules.verible_lint) and format check,
-# ruff format check and ruff rules ([tool.ruff] in pyproject.toml) on the Python
+# ruff format check and ruff rules ([tool.ruff] in pyproject.toml) on the Python, clang-format check and
+# clang-tidy (software/.clang-format, .clang-tidy) on the C++ except the co-simulation files (`just cosim`)
 [script("bash")]
 [unix]
 lint:
@@ -120,6 +121,15 @@ lint:
     uv run --frozen ruff format --check . || fail=1
     echo "== ruff check"
     uv run --frozen ruff check . || fail=1
+    mapfile -t cpp < <(just cpp-files)
+    [ ${#cpp[@]} -gt 0 ] || { echo "lint: no C++ files found"; exit 1; }
+    echo "== clang-format --dry-run"
+    uv run --frozen clang-format --dry-run --Werror "${cpp[@]}" || fail=1
+    # The co-simulation files need Verilator's build: `just cosim` checks them.
+    echo "== clang-tidy"
+    cmake -S software -B "$HFT_BUILD_DIR/lint/cmake" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON > /dev/null || fail=1
+    printf '%s\n' "${cpp[@]}" | grep -E '\.cpp$' | grep -vE '^software/(devices/sim|tests/cosim)/' |
+      just cpp-tidy "$HFT_BUILD_DIR/lint/cmake" || fail=1
     echo "lint: ${#srcs[@]} file(s), $([ $fail = 0 ] && echo clean || echo FAILED)"
     exit $fail
 
@@ -204,6 +214,22 @@ cpp-files:
     git ls-files --cached --others --exclude-standard -- 'software/*.cpp' 'software/*.hpp' 'software/*.h' |
       { grep -v '^software/include/gen/' || true; }
 
+# clang-tidy (software/.clang-tidy, pinned in uv.lock) on the .cpp files read from stdin, in parallel, with
+# the compile commands of the CMake build in DB; the headers are checked through them (HeaderFilterRegex).
+[private]
+[script("bash")]
+[unix]
+cpp-tidy DB:
+    set -euo pipefail
+    mapfile -t files
+    [ ${#files[@]} -gt 0 ] || { echo "cpp-tidy: no files"; exit 1; }
+    [ -f "{{ DB }}/compile_commands.json" ] || { echo "cpp-tidy: no {{ DB }}/compile_commands.json"; exit 1; }
+    # --quiet still counts the warnings it suppressed ("N warnings generated."): only those lines are dropped.
+    printf '%s\n' "${files[@]}" | xargs -P "$(nproc)" -n 1 uv run --frozen clang-tidy -p "{{ DB }}" --quiet \
+      2> >(grep -vE '^[0-9]+ warnings? (and [0-9]+ errors? )?generated\.$' >&2) ||
+      { echo "cpp-tidy: findings above"; exit 1; }
+    echo "cpp-tidy: ${#files[@]} file(s) clean"
+
 # Format every file under the style gate in place (same flags as the editor: firmware/lint/verible-format.flags).
 # Generated files (kind gen) are left alone: only `just gen` writes them (just gen-check).
 # The Python: ruff format and its import sorting (the I rule of just lint). The C++: clang-format
@@ -257,9 +283,11 @@ cosim:
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/cosim_vectors.py "$out/smoke.vec"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/replay_vectors.py "$out/replay.vec"
     cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_COSIM=ON -DHFT_VECTORS="$out/smoke.vec" \
-      -DHFT_REPLAY_VECTORS="$out/replay.vec"
+      -DHFT_REPLAY_VECTORS="$out/replay.vec" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     cmake --build "$out/cmake" -j "$(nproc)"
     ctest --test-dir "$out/cmake" --output-on-failure
+    # clang-tidy on the co-simulation files, which need the Verilator build (`just lint` checks the rest).
+    just cpp-files | grep -E '^software/(devices/sim|tests/cosim)/.*\.cpp$' | just cpp-tidy "$out/cmake"
 
 # doctor + gen-check + lint + formal + test + cosim + test-long + coverage (the old coverage files deleted first)
 [unix]
