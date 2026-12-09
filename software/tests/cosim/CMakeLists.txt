@@ -3,7 +3,7 @@
 set(HFT_VECTORS "${CMAKE_BINARY_DIR}/../smoke.vec" CACHE FILEPATH "co-simulation vector file")
 
 add_executable(hft_smoke smoke_test.cpp)
-target_link_libraries(hft_smoke PRIVATE hft_sim)
+target_link_libraries(hft_smoke PRIVATE hft_sim hft_vectors)
 target_compile_options(hft_smoke PRIVATE ${HFT_WARNINGS})
 
 add_test(NAME cosim_smoke COMMAND hft_smoke ${HFT_VECTORS})

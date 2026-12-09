@@ -20,10 +20,15 @@
 
 #include "gen/hft_csr.h"
 #include "sim_device.hpp"
+#include "vectors.hpp"
 
 namespace {
 
 using Bytes = std::vector<uint8_t>;
+using hft::vectors::Mask;
+using hft::vectors::parse_bytes;
+using hft::vectors::parse_hex;
+using hft::vectors::parse_mask;
 
 constexpr std::size_t kEntry = 128;
 constexpr std::size_t kCtrl[2] = {63, 127};
@@ -37,14 +42,7 @@ struct Failure : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-uint64_t num(const std::string& s) { return std::stoull(s, nullptr, 16); }
-
-Bytes from_hex(const std::string& s) {
-  if (s.size() % 2) throw Failure("odd hex length");
-  Bytes out(s.size() / 2);
-  for (std::size_t i = 0; i < out.size(); ++i) out[i] = static_cast<uint8_t>(std::stoul(s.substr(2 * i, 2), nullptr, 16));
-  return out;
-}
+uint64_t num(const std::string& s) { return parse_hex(s); }
 
 std::string to_hex(const Bytes& b) {
   static const char* d = "0123456789abcdef";
@@ -61,11 +59,6 @@ uint64_t le(const Bytes& b, std::size_t ofs, std::size_t n) {
   for (std::size_t i = 0; i < n; ++i) v |= uint64_t{b.at(ofs + i)} << (8 * i);
   return v;
 }
-
-struct Mask {
-  std::string name;
-  std::size_t ofs, size;
-};
 
 class Runner {
  public:
@@ -122,8 +115,9 @@ class Runner {
     if (ring_k_ >= got_.size()) fail("expect_ring " + std::to_string(ring_k_) + ": not read");
     Bytes got = got_[ring_k_];
     for (const Mask& m : masks) {
-      masked_[m.name].push_back(le(got, m.ofs, m.size));
-      for (std::size_t i = 0; i < m.size; ++i) got[m.ofs + i] = 0;
+      if (m.offset + m.size > got.size()) fail("mask " + m.name + " outside the entry");
+      masked_[m.name].push_back(le(got, m.offset, m.size));
+      for (std::size_t i = 0; i < m.size; ++i) got[m.offset + i] = 0;
     }
     if (got != want) {
       fail("ring entry " + std::to_string(ring_k_) + " (masked fields zeroed)\n got  " + to_hex(got) + "\n want " +
@@ -190,39 +184,26 @@ class Runner {
   std::map<std::string, std::vector<uint64_t>> masked_;
 };
 
-std::vector<std::vector<std::string>> read_lines(const char* path) {
+std::vector<hft::vectors::Line> read_file(const char* path) {
   std::ifstream in(path);
   if (!in) throw Failure(std::string("cannot open ") + path);
-  std::vector<std::vector<std::string>> out;
-  std::string line;
-  while (std::getline(in, line)) {
-    if (auto h = line.find('#'); h != std::string::npos) line.resize(h);
-    std::istringstream s(line);
-    std::vector<std::string> words;
-    for (std::string w; s >> w;) words.push_back(w);
-    if (!words.empty()) out.push_back(std::move(words));
-  }
-  return out;
-}
-
-Mask parse_mask(const std::string& m) {
-  const auto at = m.find('@'), colon = m.find(':');
-  if (at == std::string::npos || colon == std::string::npos) throw Failure("bad mask " + m);
-  return Mask{m.substr(0, at), std::stoul(m.substr(at + 1, colon - at - 1)), std::stoul(m.substr(colon + 1))};
+  return hft::vectors::read_lines(in);
 }
 
 int run(const char* path, uint32_t seed) {
-  const auto lines = read_lines(path);
-  if (lines.empty() || lines[0][0] != "memory" || lines[0].size() != 3) throw Failure("the first line must be memory");
+  const auto lines = read_file(path);
+  if (lines.empty() || lines[0].words[0] != "memory" || lines[0].words.size() != 3) {
+    throw Failure("the first line must be memory");
+  }
   hft::SimConfig cfg;
-  cfg.ring_iova = num(lines[0][1]);
-  cfg.ring_bytes = num(lines[0][2]);
+  cfg.ring_iova = num(lines[0].words[1]);
+  cfg.ring_bytes = num(lines[0].words[2]);
   cfg.seed = seed;
   hft::SimDevice dev(cfg);
   Runner r(dev);
   bool ended = false;
   for (std::size_t i = 1; i < lines.size(); ++i) {
-    const auto& w = lines[i];
+    const auto& w = lines[i].words;
     const std::string& c = w[0];
     try {
       if (c == "csr_w") {
@@ -234,7 +215,7 @@ int run(const char* path, uint32_t seed) {
       } else if (c == "tx_ready") {
         dev.set_tx_ready_percent(static_cast<int>(num(w.at(1))));
       } else if (c == "rx") {
-        const Bytes f = from_hex(w.at(1));
+        const Bytes f = parse_bytes(w.at(1));
         dev.rx_frame(f, w.size() > 2 && w[2] == "bad_fcs");
       } else if (c == "idle") {
         dev.run_net_cycles(num(w.at(1)));
@@ -245,9 +226,9 @@ int run(const char* path, uint32_t seed) {
       } else if (c == "expect_ring") {
         std::vector<Mask> masks;
         for (std::size_t k = 2; k < w.size(); ++k) masks.push_back(parse_mask(w[k]));
-        r.expect_ring(from_hex(w.at(1)), masks);
+        r.expect_ring(parse_bytes(w.at(1)), masks);
       } else if (c == "expect_tx") {
-        r.expect_tx(from_hex(w.at(1)));
+        r.expect_tx(parse_bytes(w.at(1)));
       } else if (c == "end") {
         r.end();
         ended = true;
@@ -256,7 +237,7 @@ int run(const char* path, uint32_t seed) {
         throw Failure("unknown command " + c);
       }
     } catch (const std::exception& e) {
-      std::fprintf(stderr, "%s: line %zu (%s): %s\n", path, i + 1, c.c_str(), e.what());
+      std::fprintf(stderr, "%s: line %zu (%s): %s\n", path, lines[i].number, c.c_str(), e.what());
       return 1;
     }
   }
