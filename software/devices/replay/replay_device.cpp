@@ -1,0 +1,135 @@
+// hft::ReplayDevice: see replay_device.hpp.
+#include "replay_device.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <format>
+#include <string>
+#include <utility>
+#include <variant>
+
+#include "gen/hft_csr.h"
+
+namespace hft {
+
+namespace {
+
+using replay::CsrRead;
+using replay::CsrWrite;
+using replay::Entry;
+using replay::RingWrite;
+
+constexpr uint32_t kConsIdx = offsetof(hft_csr_t, RING.CONS_IDX);
+constexpr std::size_t kLine = desc::kLineBytes;
+constexpr std::size_t kRingIdx = offsetof(desc::EosEntry, ring_idx);  // the same in every kind
+constexpr std::size_t kCtrl[2] = {offsetof(desc::EosEntry, ctrl0), offsetof(desc::EosEntry, ctrl1)};
+
+std::string describe(const replay::Step& s) {
+  std::string what = "ring";
+  if (const auto* w = std::get_if<CsrWrite>(&s.action)) what = std::format("csr_w {:#x} {:#x}", w->addr, w->value);
+  if (const auto* r = std::get_if<CsrRead>(&s.action)) what = std::format("csr_r {:#x}", r->addr);
+  return std::format("{} (line {})", what, s.line);
+}
+
+}  // namespace
+
+ReplayDevice::ReplayDevice(replay::Script script, unsigned pace)
+    : script_(std::move(script)),
+      pace_(pace),
+      memory_(script_.ring_bytes, kStale),
+      log2_entries_(static_cast<std::size_t>(std::countr_zero(script_.ring_bytes / replay::kEntryBytes))) {
+  if (pace_ < 1) throw replay::Error("pace must be at least 1");
+}
+
+void ReplayDevice::fail(const std::string& what) const { throw replay::Error(what); }
+
+const replay::Step* ReplayDevice::next() const {
+  return cursor_ < script_.steps.size() ? &script_.steps[cursor_] : nullptr;
+}
+
+void ReplayDevice::csr_write32(uint32_t addr, uint32_t value) {
+  if (addr == kConsIdx) {
+    // 32-bit counts compared by difference: forward by at most the entries not yet freed.
+    const auto w = static_cast<uint32_t>(written_);
+    if (static_cast<uint32_t>(value - cons_) > static_cast<uint32_t>(w - cons_)) {
+      fail(std::format("CONS_IDX {} moves back or past the {} entries written (was {})", value, written_, cons_));
+    }
+    cons_ = value;
+    return;
+  }
+  const replay::Step* s = next();
+  const auto* want = s ? std::get_if<CsrWrite>(&s->action) : nullptr;
+  if (!want || want->addr != addr || want->value != value) {
+    fail(std::format("csr_w {:#x} {:#x}, but the next step is {}", addr, value, s ? describe(*s) : "none (the end)"));
+  }
+  if (replay::is_ring_enable(addr, value)) {
+    const auto it = std::ranges::find_if(memory_, [](std::byte b) { return b != std::byte{0}; });
+    if (it != memory_.end()) {
+      fail(std::format("RING_CTRL enable with the ring not zeroed: byte {} is {:#x} (line {})", it - memory_.begin(),
+                       static_cast<unsigned>(*it), s->line));
+    }
+  }
+  ++cursor_;
+}
+
+uint32_t ReplayDevice::csr_read32(uint32_t addr) {
+  const replay::Step* s = next();
+  const auto* want = s ? std::get_if<CsrRead>(&s->action) : nullptr;
+  if (!want || want->addr != addr) {
+    fail(std::format("csr_r {:#x}, but the next step is {}", addr, s ? describe(*s) : "none (the end)"));
+  }
+  ++cursor_;
+  return want->value;
+}
+
+Entry ReplayDevice::stamped(const Entry& entry) const {
+  Entry e = entry;
+  const auto idx = static_cast<uint32_t>(written_);
+  std::memcpy(e.data() + kRingIdx, &idx, sizeof idx);  // little-endian (event_desc.h checks the host)
+  const bool phase = ((written_ >> log2_entries_) & 1) == 0;  // 1 on the first pass
+  const auto ctrl = std::byte{static_cast<uint8_t>(desc::kVersion | (phase ? desc::kCtrlPhase : 0))};
+  for (std::size_t c : kCtrl) e[c] = ctrl;
+  return e;
+}
+
+void ReplayDevice::write_line(const Entry& e, std::size_t line) {
+  const std::size_t slot = static_cast<std::size_t>(written_ & ((uint64_t{1} << log2_entries_) - 1));
+  std::memcpy(memory_.data() + slot * replay::kEntryBytes + line * kLine, e.data() + line * kLine, kLine);
+}
+
+void ReplayDevice::poll_hook() {
+  for (unsigned n = 0; n < pace_;) {
+    const replay::Step* s = next();
+    const auto* ring = s ? std::get_if<RingWrite>(&s->action) : nullptr;
+    if (!ring) return;  // the end, or a CSR step the host has to take first
+    if (half_written_) {
+      write_line(pending_, ring->torn == RingWrite::Torn::kLine0First ? 1 : 0);
+      half_written_ = false;
+    } else {
+      if (static_cast<uint32_t>(static_cast<uint32_t>(written_) - cons_) >= (uint32_t{1} << log2_entries_)) {
+        return;  // full: waits for CONS_IDX, as event_ring_writer does
+      }
+      pending_ = stamped(ring->entry);
+      if (ring->torn != RingWrite::Torn::kNone) {
+        write_line(pending_, ring->torn == RingWrite::Torn::kLine0First ? 0 : 1);
+        half_written_ = true;
+        return;  // the other line on the next call, whatever the pace
+      }
+      write_line(pending_, 0);
+      write_line(pending_, 1);
+    }
+    ++written_;
+    ++cursor_;
+    ++n;
+  }
+}
+
+void ReplayDevice::verify_done() const {
+  if (const replay::Step* s = next()) {
+    fail("the script was not played to its end: the next step is " + describe(*s) +
+         (half_written_ ? ", half written" : ""));
+  }
+}
+
+}  // namespace hft

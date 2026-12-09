@@ -1,8 +1,10 @@
 # C++ host side (audit/17 §2, audit/19 S1). One project; each directory lists its own sources:
 #   include/          published interfaces (hft/) and generated headers (gen/), as the hft_headers target
 #   devices/vectors/  the vector file reader the test devices share
+#   devices/replay/   ReplayDevice: a scenario from the Python models played into the ring, no simulator
 #   devices/sim/      SimDevice: HFT_Core under Verilator (HFT_COSIM only)
 #   tests/unit/       unit tests (GoogleTest)
+#   tests/replay/     tests on scenarios from firmware/tb/common/replay_vectors.py (ReplayDevice)
 #   tests/cosim/      the co-simulation smoke test (HFT_COSIM only)
 # `just cosim` configures with HFT_COSIM=ON, generates the vectors, builds and runs ctest.
 cmake_minimum_required(VERSION 3.20)
@@ -33,7 +35,9 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 add_subdirectory(${HFT_GOOGLETEST_DIR} ${CMAKE_BINARY_DIR}/googletest EXCLUDE_FROM_ALL)
 
 add_subdirectory(devices/vectors)
+add_subdirectory(devices/replay)
 add_subdirectory(tests/unit)
+add_subdirectory(tests/replay)
 
 if(HFT_COSIM)
   add_subdirectory(devices/sim)

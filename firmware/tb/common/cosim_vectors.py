@@ -33,12 +33,11 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from model import mold, net
 from model.csr import addr
 from model.desc_gen import FIELDS, Kind
-from model.itch import Bitmap, Event, ItchClass, ItchConfig, Outcome, encode, expect
-from model.mold import ACCEPTED, FeedConfig, FeedState, MoldStatus
-from model.net import RxConfig, RxReason, ip_int, pad_to, udp_frame
+from model.itch import Bitmap, Event, ItchClass, Outcome, encode
+from model.mold import FeedState, MoldStatus
+from model.net import RxReason, ip_int
 from model.order import OrderReq, Source, TxConfig, frame, ouch_of, template
 from model.ring import RingOrder, RingPacket, expect_entries, stamp
 from model.strategy import PriceMode, PriceOp, QtyMode, Rule, make_order
@@ -50,28 +49,19 @@ from common.csr_env import (
     RISK_CTRL,
     SYMBOL,
     TX_CTRL,
-    FeedCfg,
     LimCfg,
     MboxOrder,
     NetCfg,
     RuleCfg,
     TxCfg,
 )
+from common.feed_chain import EPOCH, FEED, FEED_IP, FEED_PORT, LOCAL_MAC, add_order, chain_rx, feed_frame
 
-LOCAL_MAC = "02:00:00:00:00:01"
-FEED_IP, FEED_PORT = "10.0.0.2", 5000
-SESSION = b"SESSION001"
 LOC, OTHER = 5, 70  # the subscribed locate (the rule's), one that is not
 RING_IOVA = 0x0000_0001_0000_0000  # not 0, 4 KiB aligned (above 4 GiB: RING_BASE_HI is used)
 RING_LOG2 = 6
-EPOCH = 1  # one FEED_COMMIT before the traffic
 NET = NetCfg(rx_en=1, mac=int(LOCAL_MAC.replace(":", ""), 16), ip=(ip_int(FEED_IP),) + (0,) * 7,
              port=(FEED_PORT,) + (0,) * 7, en=(1,) + (0,) * 7)  # fmt: skip
-FEED = FeedCfg(enable=1, session_check=1, filter_mask=0x01, session=int.from_bytes(SESSION, "big"),
-               class_en=(1 << len(ItchClass)) - 1, class_filter=1 << ItchClass.ORDER)  # fmt: skip
-ITCH = ItchConfig(FEED.class_en, FEED.class_filter)
-RX = RxConfig(True, LOCAL_MAC, False, ((FEED_IP, FEED_PORT, True),))  # the model's view of NET
-MOLD_CFG = FeedConfig(True, True, SESSION, FEED.filter_mask)  # the model's view of FEED
 LIMITS = LimCfg(max_qty=999_999, max_notional=(1 << 64) - 1, refill=1, period=1, burst=1000)
 BUDGET = 1000
 RULE = RuleCfg(enable=1, msg_mask=0b001, locate=LOC, side_match=0b11, price_ge=0, threshold=0xFFFF_FFFF,
@@ -84,15 +74,6 @@ USERREF = 1
 MBOX = MboxOrder(side=ord("S"), qty=250, price=1_234_500, locate=LOC, stock=b"AAPL    ", tif=ord("3"),
                  clordid=b"HOSTORDER00001")  # fmt: skip
 TS_FIELDS = ("sof_ts", "tx_ts", "reject_ts")
-
-
-def add_order(locate: int, ref: int, stock: str = "AAPL") -> bytes:
-    return encode("A", locate=locate, tracking=7, timestamp=34_200_000_000_000 + ref, order_ref=ref, side="B",
-                  shares=100 + ref, stock=stock.ljust(8), price=1_850_000)  # fmt: skip
-
-
-def feed_frame(seq: int, msgs: list[bytes]) -> bytes:
-    return pad_to(udp_frame(mold.pack(SESSION, seq, msgs), dst_mac=LOCAL_MAC, dst_ip=FEED_IP, dport=FEED_PORT))
 
 
 @dataclass
@@ -110,24 +91,9 @@ class Vectors:
         entries; returns its OUT messages (seq, event)."""
         f = feed_frame(seq, msgs)
         self.lines.append(f"rx {f.hex()}" + (" bad_fcs" if bad_fcs else ""))
-        r = net.expect(f, bad_fcs, RX)
-        self.count["STATS.RX_PKTS"] += 1
-        if r.reason != RxReason.OK:
-            self.count[f"STATS.DROP_{r.reason.name}"] += 1
-        if r.payload is None:
-            return []
-        res, self.state = mold.expect(r.payload, r.aborted, 0, MOLD_CFG, self.state)
-        self.count[f"FEED.MOLD_{res.status.name}"] += 1
-        if res.status not in ACCEPTED:
-            return []
-        out = []
-        for s, m in res.msgs:
-            ev, result = expect(m, ITCH, self.bitmap)
-            self.count[f"ITCH.ITCH_{result.outcome.name}"] += 1
-            if result.outcome == Outcome.OUT:
-                assert ev is not None
-                out.append((s, ev))
-        self.items.append(RingPacket(res.status, seq=seq, gap=res.gap, epoch=EPOCH, msgs=tuple(out)))
+        self.state, pkt, out = chain_rx(f, seq, bad_fcs, self.bitmap, self.state, self.count)
+        if pkt is not None:
+            self.items.append(pkt)
         return out
 
     def w(self, a: int, d: int) -> None:

@@ -234,14 +234,17 @@ gen-check:
     [ $fail = 0 ] && echo "gen-check: generated files are up to date" || { echo "gen-check: FAILED (run: just gen)"; exit 1; }
 
 # Verilator C++ co-simulation (audit/15 §2.7): vectors from the Python models, HFT_Core with its assertions built by
-# CMake (verilate()), the smoke test through ctest (two seeds). Output under $HFT_BUILD_DIR/cosim.
+# CMake (verilate()), the smoke test through ctest (two seeds), with the C++ unit and replay tests. Output under
+# $HFT_BUILD_DIR/cosim.
 [script("bash")]
 [unix]
 cosim:
     set -euo pipefail
     out="$HFT_BUILD_DIR/cosim"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/cosim_vectors.py "$out/smoke.vec"
-    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_COSIM=ON -DHFT_VECTORS="$out/smoke.vec"
+    PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/replay_vectors.py "$out/replay.vec"
+    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_COSIM=ON -DHFT_VECTORS="$out/smoke.vec" \
+      -DHFT_REPLAY_VECTORS="$out/replay.vec"
     cmake --build "$out/cmake" -j "$(nproc)"
     ctest --test-dir "$out/cmake" --output-on-failure
 

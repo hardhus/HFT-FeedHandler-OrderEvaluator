@@ -1,0 +1,80 @@
+// hft::ReplayDevice (audit/17 section 5 level 2, audit/19 S4): the FPGA as a script, with no simulator. It plays a
+// Script (replay_script.hpp) step by step with one cursor:
+//
+// - Ring entries are written by poll_hook, at most `pace` entries per call, as event_ring_writer writes them: entry
+//   k to slot k mod N, ring_idx = k and both ctrl bytes = version | phase, phase = ~bit(k, log2 N). The device waits
+//   while the ring is full (k - CONS_IDX = N), as the writer does. A torn entry shows one line on one call and the
+//   other on the next call; the call that writes the first line writes nothing else.
+// - CSR writes must be the script's next step, address and value; reads are answered with the script's value. Only
+//   CONS_IDX is free: the host writes it at its own pace. It may not move back or past the entries written whole
+//   (32-bit counts compared by difference, as in the ring contract). This is stricter than host rule 3 ("never past
+//   PROD_IDX", which counts bursts started): a torn entry does not count until its second line is in memory, so a
+//   host that takes a half-written entry is caught.
+// - Every mismatch throws hft::replay::Error at once, naming the script line. verify_done() checks that the script
+//   was played to its end; the destructor does not check (a destructor must not throw).
+//
+// Host rule 1 (zero the ring before the enable): the memory starts filled with kStale, every byte a first-pass ctrl
+// (version 1, phase 1), so a ring the host did not zero holds entries that look valid. The RING_CTRL enable write
+// throws unless the whole memory is zero.
+//
+// One ring run only: there is no disable, re-enable or enable_err (the script reader allows one enable); those are
+// the register model's paths, tested with MockDevice (C1) and SimDevice. Test-side code: exceptions (audit/19 B3).
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "hft/device.hpp"
+#include "replay_script.hpp"
+
+namespace hft {
+
+namespace replay {
+struct Error : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+}  // namespace replay
+
+class ReplayDevice final : public Device {
+ public:
+  // The memory's first content, until the host zeroes it.
+  static constexpr std::byte kStale{desc::kVersion | desc::kCtrlPhase};
+
+  // pace: the most entries poll_hook writes per call, at least 1.
+  explicit ReplayDevice(replay::Script script, unsigned pace = 1);
+
+  void csr_write32(uint32_t addr, uint32_t value) override;
+  uint32_t csr_read32(uint32_t addr) override;
+  std::span<std::byte> event_ring_memory() override { return memory_; }
+  uint64_t ring_iova() const override { return script_.ring_iova; }
+  void poll_hook() override;
+
+  // Throws unless every step was played (no entry left half written).
+  void verify_done() const;
+
+  // Entries in memory whole; the last CONS_IDX written.
+  uint64_t written() const { return written_; }
+  uint32_t cons_idx() const { return cons_; }
+
+ private:
+  [[noreturn]] void fail(const std::string& what) const;
+  const replay::Step* next() const;
+  void write_line(const replay::Entry& stamped, std::size_t line);
+  replay::Entry stamped(const replay::Entry& entry) const;
+
+  replay::Script script_;
+  unsigned pace_;
+  std::vector<std::byte> memory_;
+  std::size_t log2_entries_;
+  std::size_t cursor_ = 0;      // the next step
+  uint64_t written_ = 0;        // entries in memory whole (the producer index of the next one)
+  uint32_t cons_ = 0;           // CONS_IDX
+  bool half_written_ = false;   // the cursor's torn entry has its first line in memory
+  replay::Entry pending_{};     // that entry, stamped
+};
+
+}  // namespace hft
