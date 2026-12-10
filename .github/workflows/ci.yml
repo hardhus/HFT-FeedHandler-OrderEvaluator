@@ -25,8 +25,18 @@ jobs:
     # Runners vary: the same tests took 34 and 56 min on x64 in one push (2026-12-01); the limit is for a hung
     # job, never for a slow runner.
     timeout-minutes: 90
+    # The C++ side needs GCC 14 (audit/17 K6); Ubuntu 24.04's default g++ is 13. CMake and just doctor take these;
+    # the cocotb builds keep Verilator's own (verilated.mk sets CXX = g++, which the environment does not override).
+    env:
+      CC: gcc-14
+      CXX: g++-14
     steps:
       - uses: actions/checkout@v7
+
+      - name: GCC 14
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-14
 
       # Pinned OSS CAD Suite + Verible (~2 GB unpacked); key changes only when tools.env does.
       - name: Cache pinned tools

@@ -39,13 +39,17 @@ if command -v cmake >/dev/null; then
 else
   bad "cmake missing (run: just setup)"
 fi
-if command -v g++ >/dev/null; then
+# The C++ compiler CMake takes: $CXX, else g++ (CI sets CXX=g++-14: Ubuntu 24.04's g++ is 13).
+cxx=${CXX:-g++}
+if command -v "$cxx" >/dev/null; then
   # C++23 and every feature the host side uses (software/include/hft/features.hpp, audit/17 K7).
-  if err=$(echo '#include "hft/features.hpp"' | g++ -std=c++23 -Isoftware/include -fsyntax-only -x c++ - 2>&1); then
-    ok "g++ $(g++ -dumpfullversion) C++23 (hft/features.hpp)"
+  if err=$(echo '#include "hft/features.hpp"' | "$cxx" -std=c++23 -Isoftware/include -fsyntax-only -x c++ - 2>&1); then
+    ok "$cxx $("$cxx" -dumpfullversion) C++23 (hft/features.hpp)"
   else
-    bad "g++ $(g++ -dumpfullversion) lacks a C++23 feature the host side uses: $(grep -m1 -o 'error: .*' <<<"$err")"
+    bad "$cxx $("$cxx" -dumpfullversion) lacks a C++23 feature the host side uses: $(grep -m1 -o 'error: .*' <<<"$err") (GCC 14 or newer: install g++-14, set CXX=g++-14)"
   fi
+else
+  bad "$cxx missing"
 fi
 # GoogleTest source tree for the C++ tests (software/deps.env), unpacked by `just setup`.
 gtv=$(cat .tools/googletest/.hft-version 2>/dev/null)
