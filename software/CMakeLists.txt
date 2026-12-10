@@ -6,7 +6,8 @@
 #   tests/unit/       unit tests (GoogleTest)
 #   tests/replay/     tests on scenarios from firmware/tb/common/replay_vectors.py (ReplayDevice)
 #   tests/cosim/      the co-simulation smoke test (HFT_COSIM only)
-# `just cosim` configures with HFT_COSIM=ON, generates the vectors, builds and runs ctest.
+# `just cpp` builds and runs the unit and replay tests, `just cpp-san` the same with HFT_SANITIZE=ON, `just cosim`
+# adds HFT_COSIM=ON; each generates its vectors first.
 cmake_minimum_required(VERSION 3.20)
 project(hft_software LANGUAGES CXX)
 
@@ -16,6 +17,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(HFT_COSIM "Build the Verilator co-simulation (SimDevice and its smoke test)" OFF)
+option(HFT_SANITIZE "Build everything with ASan, UBSan and libstdc++'s assertions (just cpp-san)" OFF)
+
+# The sanitizer build (audit/19 S6): every target, GoogleTest included, so ASan sees all allocations. Any UBSan
+# report stops the test (no recovery). _GLIBCXX_ASSERTIONS checks operator[] and the like, which .clang-tidy leaves
+# unchecked in the code.
+if(HFT_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+  add_compile_definitions(_GLIBCXX_ASSERTIONS)
+endif()
 
 # Warnings for this project's own sources. Generated (Verilator) and third-party code does not get them, so they are
 # set per target or per source file, never globally.

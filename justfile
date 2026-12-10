@@ -289,9 +289,36 @@ cosim:
     # clang-tidy on the co-simulation files, which need the Verilator build (`just lint` checks the rest).
     just cpp-files | grep -E '^software/(devices/sim|tests/cosim)/.*\.cpp$' | just cpp-tidy "$out/cmake"
 
-# doctor + gen-check + lint + formal + test + cosim + test-long + coverage (the old coverage files deleted first)
+# The C++ unit and replay tests, no simulator (Release, $HFT_BUILD_DIR/cpp); arguments go to ctest (e.g. -R Replay)
+[positional-arguments]
 [unix]
-ci: doctor gen-check lint formal coverage-clean test cosim test-long (coverage "--strict")
+cpp *ARGS:
+    just cpp-tests cpp Release OFF "$@"
+
+# The same tests with ASan, UBSan and libstdc++'s assertions (Debug, $HFT_BUILD_DIR/cpp-san); arguments go to ctest
+[positional-arguments]
+[unix]
+cpp-san *ARGS:
+    just cpp-tests cpp-san Debug ON "$@"
+
+# Build NAME (under $HFT_BUILD_DIR) with build type TYPE and HFT_SANITIZE=SAN, generate the replay vectors, run ctest
+[private]
+[positional-arguments]
+[script("bash")]
+[unix]
+cpp-tests NAME TYPE SAN *CTEST:
+    set -euo pipefail
+    out="$HFT_BUILD_DIR/$1"; type=$2; san=$3; shift 3
+    PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/replay_vectors.py "$out/replay.vec"
+    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE="$type" -DHFT_SANITIZE="$san" \
+      -DHFT_REPLAY_VECTORS="$out/replay.vec"
+    cmake --build "$out/cmake" -j "$(nproc)"
+    ctest --test-dir "$out/cmake" --output-on-failure "$@"
+
+# doctor + gen-check + lint + formal + test + cpp-san + cosim + test-long + coverage (the old coverage files deleted
+# first). `just cpp` is not in it: `just cosim` builds and runs the same tests.
+[unix]
+ci: doctor gen-check lint formal coverage-clean test cpp-san cosim test-long (coverage "--strict")
 
 # ---------- Windows: forward Linux recipes to WSL ----------
 
@@ -436,7 +463,25 @@ gen-check:
 cosim:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just cosim"
 
-# doctor + gen-check + lint + formal + test + cosim + test-long + coverage in WSL
+# The C++ unit and replay tests in WSL (arguments go to ctest)
+[windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
+cpp *ARGS:
+    {{ wsl_run }}
+    Invoke-Wsl just cpp @args; exit $LASTEXITCODE
+
+# The C++ tests with sanitizers in WSL (arguments go to ctest)
+[windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
+cpp-san *ARGS:
+    {{ wsl_run }}
+    Invoke-Wsl just cpp-san @args; exit $LASTEXITCODE
+
+# doctor + gen-check + lint + formal + test + cpp-san + cosim + test-long + coverage in WSL
 [windows]
 ci:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just ci"
