@@ -1,9 +1,9 @@
 """Vectors of the C++ co-simulation smoke test (audit/15 §2.7 P11, decision 6): one scenario through HFT_Core,
 with every expected value from the Python models (no second golden in C++).
 
-Scenario: the software contract after reset (ID, VERSION, RESET_SEEN; NET; SYMBOL; FEED with ITCH_CTRL; RING; the
-order path: limits, LOCATE_ALLOW, budget, one rule, the TX template, TX_USERREF_NEXT, tx_en, kill released last),
-then a packet whose Add Order fires the rule, a packet with a bad FCS, a duplicate of the first, a packet the
+Scenario: the configuration (cfg lines: NET, SYMBOL, the ring, FEED with ITCH_CTRL, the order path with limits,
+LOCATE_ALLOW, budget, one rule, the TX template and the next UserRefNum) loaded by the C++ driver (hft::Driver, the
+software contract after reset, audit/20 S6), then a packet whose Add Order fires the rule, a packet with a bad FCS, a duplicate of the first, a packet the
 disarmed rule ignores (one message filtered by SYMBOL), and a host order through the mailbox. Expected: every ring
 entry (ring_idx and both ctrl bytes stamped), every TX frame, and the snapshot counters.
 
@@ -13,14 +13,17 @@ in ring order and lies between TS_SNAPSHOT of the first and the last snapshot; e
 order's sof_ts is 0 (no packet), so it is not masked.
 
 Format: one command per line, fields separated by spaces, numbers in hex without 0x, '#' starts a comment.
-  memory <iova> <bytes>          host memory the AXI write slave answers (the ring region)
+  memory <iova> <bytes>          host memory the AXI write slave answers (the ring region); it starts with stale
+                                 bytes (0x81: a first-pass entry to a reader), so the load must zero it
+  cfg ...                        the configuration (common/cfg_vectors.py), read whole before the run
+  load <epoch>                   hft::Driver loads it; its cfg_epoch must be <epoch> after
   csr_w <addr> <data>            AXI-Lite write, BRESP must be OKAY
   csr_r <addr> <data> <mask>     AXI-Lite read, OKAY and (rdata & mask) == data
   poll <addr> <data> <mask>      csr_r repeated until it matches (a bounded number of reads)
   tx_ready <percent>             probability of m_axis_tx_tready per net cycle
   rx <frame> [bad_fcs]           one frame on s_axis_rx_* (bad_fcs: tuser on its last beat)
   idle <cycles>                  net clock cycles
-  snapshot                       the STATS snapshot protocol; TS_SNAPSHOT is recorded
+  snapshot                       hft::Driver's snapshot (after load); TS_SNAPSHOT is recorded
   drain <entries> <frames>       wait until that many ring entries are in memory and frames were sent
   expect_ring <entry> [<name>@<offset>:<size> ...]
   expect_tx <frame>
@@ -42,19 +45,8 @@ from model.order import OrderReq, Source, TxConfig, frame, ouch_of, template
 from model.ring import RingOrder, RingPacket, expect_entries, stamp
 from model.strategy import PriceMode, PriceOp, QtyMode, Rule, make_order
 
-from common.csr_env import (
-    COMMANDS,
-    LOCATE_ALLOW,
-    MBOX_SEND,
-    RISK_CTRL,
-    SYMBOL,
-    TX_CTRL,
-    LimCfg,
-    MboxOrder,
-    NetCfg,
-    RuleCfg,
-    TxCfg,
-)
+from common.cfg_vectors import OrderPath, cfg_lines
+from common.csr_env import MBOX_SEND, LimCfg, MboxOrder, NetCfg, RuleCfg, TxCfg
 from common.feed_chain import EPOCH, FEED, FEED_IP, FEED_PORT, LOCAL_MAC, add_order, chain_rx, feed_frame
 
 LOC, OTHER = 5, 70  # the subscribed locate (the rule's), one that is not
@@ -130,37 +122,11 @@ def scenario() -> Vectors:
     v = Vectors()
     v.lines.append(f"memory {RING_IOVA:x} {128 << RING_LOG2:x}")
     v.lines.append("tx_ready 64")  # 100: the MAC takes every beat (the smoke test also runs with backpressure)
-    # Software contract after reset (core README), RESET_SEEN = 0 first (decision 10).
-    v.r(addr("GLOBAL.ID"), 0x4846_5431)
-    v.r(addr("GLOBAL.VERSION"), 0x0005_0005)
-    v.r(addr("GLOBAL.RESET_SEEN"), 1)
-    v.w(addr("GLOBAL.RESET_SEEN"), 0)
-    v.ws(NET.writes())
-    v.w(addr("NET.NET_COMMIT"), 1)
+    # The configuration, loaded by the driver (the software contract after reset): rule 0 armed, kill released.
     v.bitmap.set(LOC)
-    v.w(SYMBOL.addr + 4 * (LOC >> 5), v.bitmap.words[LOC >> 5])
-    v.ws(FEED.writes())
-    v.w(addr("FEED.FEED_COMMIT"), 1)
-    v.lines.append(f"poll {addr('NET.NET_STATUS'):x} 0 1")  # commit_busy = 0: both commits in effect
-    v.lines.append(f"poll {addr('FEED.FEED_STATUS'):x} 0 1")
-    v.ws([(addr("RING.RING_BASE_LO"), RING_IOVA & 0xFFFF_FFFF), (addr("RING.RING_BASE_HI"), RING_IOVA >> 32),
-          (addr("RING.RING_SIZE_LOG2"), RING_LOG2), (addr("RING.CONS_IDX"), 0), (addr("RING.RING_CTRL"), 1)])  # fmt: skip
-    v.r(addr("RING.RING_STATUS"), 0)
-    v.r(addr("RING.RING_BUSY"), 1)
-    v.ws(LIMITS.writes())
-    v.w(COMMANDS["RISK_COMMIT"], 1)
-    v.w(LOCATE_ALLOW.addr + 4 * (LOC >> 5), 1 << (LOC & 31))
-    v.w(COMMANDS["BUDGET_ADD"], BUDGET)
-    v.ws([*RULE.writes(), (addr("STRATEGY.RULE_SEL"), 0)])
-    v.w(COMMANDS["RULE_COMMIT"], 1)
-    v.r(addr("STRATEGY.RULE_STATUS"), 0, 1)  # error bit 0: the rule is valid
-    v.w(COMMANDS["RULE_ARM"], 1)
-    v.ws(TXC.writes())
-    v.w(COMMANDS["TX_COMMIT"], 1)
-    v.r(addr("TX.TX_STATUS"), 1, 1)  # cfg_valid
-    v.w(COMMANDS["USERREF"], USERREF)
-    v.w(TX_CTRL, 1)
-    v.w(RISK_CTRL, 0)  # kill released last
+    order = OrderPath(LIMITS, TXC, USERREF, BUDGET, frozenset({LOC}), {0: RULE})
+    v.lines += cfg_lines(NET, {LOC}, RING_LOG2, FEED, order)
+    v.lines.append(f"load {EPOCH:x}")
     v.lines.append("snapshot")
 
     # A: an admin message (raw entry) and an Add Order of LOC that fires the rule.

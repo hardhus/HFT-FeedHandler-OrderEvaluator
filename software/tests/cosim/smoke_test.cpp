@@ -1,14 +1,16 @@
 // Co-simulation smoke test (audit/15 §2.7, S6): runs a vector file from
 // firmware/tb/common/cosim_vectors.py through hft::SimDevice and checks every expected value. The
-// expectations come from the Python models (decision 6); this file only executes and compares. Ring
-// entries are read as host software reads them (both ctrl bytes with the expected phase), through
-// the generated CSR header for every address it needs itself.
+// expectations come from the Python models (decision 6); this file only executes and compares.
+// hft::Driver loads the file's configuration and takes the snapshots (audit/20 S6); the ring memory
+// starts with stale bytes, so a load that does not zero it fails. Ring entries are read as host
+// software reads them (both ctrl bytes with the expected phase).
 //
 // Masked fields (timestamps) are checked for order instead: each one non-decreasing in ring order
 // and between TS_SNAPSHOT of the first and the last snapshot. Every other byte must be equal. After
 // the drain the test runs on and checks that no further entry or frame appears.
 //
 // Usage: hft_smoke <vector file> [seed]
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +19,7 @@
 #include <fstream>
 #include <ios>
 #include <map>
+#include <optional>
 #include <print>
 #include <sstream>
 #include <stdexcept>
@@ -24,8 +27,11 @@
 #include <utility>
 #include <vector>
 
+#include "config_reader.hpp"
 #include "gen/event_desc.h"
-#include "gen/hft_csr.h"
+#include "hft/config.hpp"
+#include "hft/driver.hpp"
+#include "hft/error.hpp"
 #include "sim_device.hpp"
 #include "vectors.hpp"
 
@@ -43,9 +49,7 @@ constexpr std::array<std::size_t, 2> kCtrl = {offsetof(hft::desc::EosEntry, ctrl
 constexpr uint64_t kDrainCycles = 2'000'000;  // host cycles
 constexpr uint64_t kQuietCycles = 4'000;      // net cycles after the drain with nothing new allowed
 constexpr int kPollReads = 1'000;
-
-// A CSR address from its offsetof in the generated map.
-constexpr uint32_t csr(std::size_t offset) { return static_cast<uint32_t>(offset); }
+constexpr std::byte kStale{0x81};  // phase 1, version 1: a first-pass entry to a reader
 
 struct Failure : std::runtime_error {
   using std::runtime_error::runtime_error;
@@ -90,19 +94,20 @@ class Runner {
     fail("CSR " + hexs(a) + " never read " + hexs(want) + " under mask " + hexs(mask));
   }
 
-  // The STATS snapshot protocol (core README), then TS_SNAPSHOT.
+  void load(const hft::Config& config, uint64_t epoch) {
+    if (driver_) fail("a second load");
+    driver_.emplace(*dev_, config);
+    if (const auto r = driver_->load(); !r) fail("load: " + hft::to_string(r.error()));
+    if (driver_->cfg_epoch() != epoch)
+      fail("cfg_epoch " + std::to_string(driver_->cfg_epoch()) + ", want " + std::to_string(epoch));
+  }
+
+  // The driver's snapshot; its TS_SNAPSHOT is kept for the timestamp check.
   void snapshot() {
-    const uint32_t before = dev_->csr_read32(csr(offsetof(hft_csr_t, STATS.STATS_SEQ)));
-    dev_->csr_write32(csr(offsetof(hft_csr_t, STATS.STATS_CTRL)), 1);
-    for (int i = 0; i < kPollReads; ++i) {
-      if (dev_->csr_read32(csr(offsetof(hft_csr_t, STATS.STATS_SEQ))) != before) {
-        const uint64_t lo = dev_->csr_read32(csr(offsetof(hft_csr_t, GLOBAL.TS_SNAPSHOT.LO)));
-        const uint64_t hi = dev_->csr_read32(csr(offsetof(hft_csr_t, GLOBAL.TS_SNAPSHOT.HI)));
-        ts_.push_back(hi << 32 | lo);
-        return;
-      }
-    }
-    fail("STATS_SEQ never changed after a snapshot request");
+    if (!driver_) fail("a snapshot before the load");
+    const auto s = driver_->snapshot();
+    if (!s) fail("snapshot: " + hft::to_string(s.error()));
+    ts_.push_back(s->ts_snapshot);
   }
 
   // Reads entries as the host does until `entries` are in memory and `frames` were sent.
@@ -194,6 +199,7 @@ class Runner {
   }
 
   hft::SimDevice* dev_;  // not owned
+  std::optional<hft::Driver> driver_;
   std::size_t slots_ = 0;
   std::vector<Bytes> got_;
   std::size_t ring_k_ = 0, tx_k_ = 0;
@@ -217,6 +223,8 @@ int run(const char* path, uint32_t seed) {
   cfg.ring_bytes = num(lines[0].words[2]);
   cfg.seed = seed;
   hft::SimDevice dev(cfg);
+  std::ranges::fill(dev.event_ring_memory(), kStale);
+  const hft::Config config = hft::vectors::read_config(lines);
   Runner r(dev);
   bool ended = false;
   for (std::size_t i = 1; i < lines.size(); ++i) {
@@ -231,6 +239,10 @@ int run(const char* path, uint32_t seed) {
       } else if (c == "poll") {
         r.poll(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))),
                static_cast<uint32_t>(num(w.at(3))));
+      } else if (c == "cfg") {
+        // read whole before the run
+      } else if (c == "load") {
+        r.load(config, num(w.at(1)));
       } else if (c == "tx_ready") {
         dev.set_tx_ready_percent(static_cast<int>(num(w.at(1))));
       } else if (c == "rx") {
