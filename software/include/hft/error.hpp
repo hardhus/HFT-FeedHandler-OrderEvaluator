@@ -23,11 +23,12 @@ struct Error {
     kTxRefused,    // TX_COMMIT not taken: cfg_valid 0 or cfg_refused (addr of TX_STATUS, the value)
     kUserrefIgnored,   // TX_STATUS.userref_ignored after TX_USERREF_NEXT (addr of TX_STATUS, value)
     kResetDuringLoad,  // RESET_SEEN read 1 after every allowed load (addr of RESET_SEEN, 1)
+    kRingMemory,       // the ring's memory could not be mapped (addr 0, errno)
   };
 
   Code code;
-  uint32_t addr;   // the register's byte address in the map
-  uint32_t value;  // the value read that ended the operation
+  uint32_t addr;   // the register's byte address in the map (see each code)
+  uint32_t value;  // the value read that ended the operation (see each code)
 
   friend bool operator==(const Error&, const Error&) = default;
 };

@@ -14,6 +14,8 @@
 
 #include "gen/event_desc.h"
 #include "gen/hft_csr.h"
+#include "hft/error.hpp"
+#include "hft/ring_region.hpp"
 #include "replay_script.hpp"
 
 namespace hft {
@@ -44,10 +46,18 @@ std::string describe(const replay::Step& s) {
 ReplayDevice::ReplayDevice(replay::Script script, unsigned pace)
     : script_(std::move(script)),
       pace_(pace),
-      memory_(script_.ring_bytes, kStale),
       log2_entries_(
           static_cast<std::size_t>(std::countr_zero(script_.ring_bytes / replay::kEntryBytes))) {
   if (pace_ < 1) throw replay::Error("pace must be at least 1");
+  if ((replay::kEntryBytes << log2_entries_) != script_.ring_bytes) {
+    throw replay::Error(
+        std::format("ring memory of {} bytes is not 128 << size_log2", script_.ring_bytes));
+  }
+  auto region = RingRegion::create(static_cast<unsigned>(log2_entries_));
+  if (!region) throw replay::Error("ring memory: " + to_string(region.error()));
+  region_ = std::move(*region);
+  memory_ = region_.bytes();
+  std::ranges::fill(memory_, kStale);
 }
 
 void ReplayDevice::fail(const std::string& what) { throw replay::Error(what); }

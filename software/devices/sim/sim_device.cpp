@@ -2,6 +2,7 @@
 #include "sim_device.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -15,6 +16,9 @@
 #include <vector>
 
 #include "Vhft_core.h"
+#include "gen/event_desc.h"
+#include "hft/error.hpp"
+#include "hft/ring_region.hpp"
 #include "verilated.h"
 
 // Verilator gives 1-bit ports the type uint8_t (CData); they are read as bool and written from bool
@@ -41,7 +45,7 @@ struct SimDevice::Impl {
   std::unique_ptr<VerilatedContext> ctx;
   std::unique_ptr<Vhft_core> top;
   std::mt19937 rng;
-  std::vector<std::byte> mem;
+  RingRegion region;  // the ring memory
 
   // Clocks: the time of each one's next edge, and its level.
   uint64_t next_net = 0, next_host = 0;
@@ -92,10 +96,14 @@ struct SimDevice::Impl {
 
   explicit Impl(const SimConfig& c)
       : cfg(c), ctx(std::make_unique<VerilatedContext>()), rng(c.seed) {
-    if (cfg.ring_bytes == 0 || cfg.ring_iova % 4096 != 0) {
-      throw SimError("SimDevice: ring memory must be non-empty and 4 KiB aligned");
+    const auto log2 = static_cast<unsigned>(std::countr_zero(cfg.ring_bytes / desc::kEntryBytes));
+    if (cfg.ring_iova % 4096 != 0 || (desc::kEntryBytes << log2) != cfg.ring_bytes) {
+      throw SimError(
+          "SimDevice: ring memory must be 128 << size_log2 bytes at a 4 KiB aligned iova");
     }
-    mem.assign(cfg.ring_bytes, std::byte{0});
+    auto r = RingRegion::create(log2);
+    if (!r) throw SimError("SimDevice: ring memory: " + to_string(r.error()));
+    region = std::move(*r);
     ctx->randReset(2);  // --x-initial unique: random initial values, as the cocotb builds
     ctx->randSeed(static_cast<int>(cfg.seed));
     top = std::make_unique<Vhft_core>(ctx.get(), "TOP");
@@ -157,7 +165,7 @@ struct SimDevice::Impl {
 
   void write_beat(Burst& b, const HostSample& s) {
     const uint64_t a = b.addr + (uint64_t{b.beat} * b.bytes);
-    if (a < cfg.ring_iova || a + b.bytes > cfg.ring_iova + mem.size()) {
+    if (a < cfg.ring_iova || a + b.bytes > cfg.ring_iova + region.bytes().size()) {
       throw SimError("AXI write outside the ring memory at " + hex(a));
     }
     const uint64_t all = b.bytes >= 64 ? ~uint64_t{0} : (uint64_t{1} << b.bytes) - 1;
@@ -166,7 +174,7 @@ struct SimDevice::Impl {
       throw SimError("WLAST not on the last beat at " + hex(a));
     for (unsigned j = 0; j < b.bytes; ++j) {
       const uint32_t word = s.m_wdata.at(j / 4);
-      mem[a - cfg.ring_iova + j] = static_cast<std::byte>(word >> (8 * (j % 4)));
+      region.bytes()[a - cfg.ring_iova + j] = static_cast<std::byte>(word >> (8 * (j % 4)));
     }
     ++b.beat;
   }
@@ -346,7 +354,7 @@ uint32_t SimDevice::csr_read32(uint32_t addr) {
   return p.lite_rdata;
 }
 
-std::span<std::byte> SimDevice::event_ring_memory() { return p_->mem; }
+std::span<std::byte> SimDevice::event_ring_memory() { return p_->region.bytes(); }
 uint64_t SimDevice::ring_iova() const { return p_->cfg.ring_iova; }
 void SimDevice::poll_hook() { p_->run_host(1); }
 

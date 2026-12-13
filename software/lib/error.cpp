@@ -3,6 +3,7 @@
 
 #include <format>
 #include <string>
+#include <system_error>
 #include <utility>
 
 namespace hft {
@@ -40,6 +41,10 @@ std::string to_string(const Error& e) {
     case Error::Code::kResetDuringLoad:
       what = "the core was reset during every load";
       break;
+    case Error::Code::kRingMemory:
+      return std::format("ring memory could not be mapped (errno {}: {}, code {})", e.value,
+                         std::generic_category().message(static_cast<int>(e.value)),
+                         std::to_underlying(e.code));
   }
   return std::format("{} (register 0x{:04x}, read 0x{:08x}, code {})", what, e.addr, e.value,
                      std::to_underlying(e.code));

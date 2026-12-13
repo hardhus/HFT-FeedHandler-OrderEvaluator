@@ -16,7 +16,8 @@
 //   checks that the script was played to its end; the destructor does not check (a destructor
 //   must not throw).
 //
-// Host rule 1 (zero the ring before the enable): the memory starts filled with kStale, every byte a
+// The memory is a RingRegion (page aligned, as on a board). Host rule 1 (zero the ring before the
+// enable): it starts filled with kStale, every byte a
 // first-pass ctrl (version 1, phase 1), so a ring the host did not zero holds entries that look
 // valid. The RING_CTRL enable write throws unless the whole memory is zero.
 //
@@ -34,6 +35,7 @@
 
 #include "gen/event_desc.h"
 #include "hft/device.hpp"
+#include "hft/ring_region.hpp"
 #include "replay_script.hpp"
 
 namespace hft {
@@ -73,7 +75,8 @@ class ReplayDevice final : public Device {
 
   replay::Script script_;
   unsigned pace_;
-  std::vector<std::byte> memory_;
+  RingRegion region_;
+  std::span<std::byte> memory_;  // region_'s bytes
   std::size_t log2_entries_;
   std::size_t cursor_ = 0;     // the next step
   uint64_t written_ = 0;       // entries in memory whole (the producer index of the next one)

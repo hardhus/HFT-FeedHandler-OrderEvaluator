@@ -37,7 +37,7 @@ endforeach()
 
 add_library(hft_sim STATIC sim_device.cpp sim_device.hpp)
 target_include_directories(hft_sim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(hft_sim PUBLIC hft_headers)
+target_link_libraries(hft_sim PUBLIC hft)
 # Verilator's headers as system headers (its own code warns); the warnings on this project's source only, since
 # verilate() adds the generated model's sources to this target.
 target_include_directories(hft_sim SYSTEM PRIVATE ${VERILATOR_ROOT}/include ${VERILATOR_ROOT}/include/vltstd)
