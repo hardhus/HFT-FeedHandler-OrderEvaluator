@@ -165,6 +165,9 @@ the WSL disk is much faster than `/mnt/d`, see `.env.example`):
   After C0 (999 tests, 2 `long` ones, `just cpp-san` and `just cosim` with 58 and 57 C++ tests, about 3 seconds
   each once built): on GitHub the x64 `ci` job takes about 31 minutes and the arm64 one about 33. The Raspberry Pi 5
   runs the tests in about 15 minutes plus 14 for the long ones; WSL about 30 plus 15.
+  After C1 (1003 tests, `just cpp-san` and `just cosim` with 128 and 127 C++ tests): the x64 `ci` job about 39
+  minutes and the arm64 one about 25; the Pi 15 plus 14, WSL 34 plus 21. The C1 mutation gate
+  (`audit/c1-mutasyon/s7_mut.py`, 28 mutants) takes about 25 minutes on WSL, 6 of them for its co-simulation mutant.
 - **Every run has a seed.** Each test prints a line such as
   `[hft] reset_sync seed=1302067203 build=reset_sync_33b5cad549 ... (rerun: HFT_SEED=1302067203)`.
   The seed drives cocotb's `random` and Verilator's randomized initial state (`--x-initial unique`): flops without a
@@ -297,13 +300,16 @@ Open waveforms with GTKWave or Surfer. Both ship with OSS CAD Suite and open thr
 
 The host side (`software/`, see [`software/README.md`](../software/README.md)) is one CMake project; its tests run
 through ctest and need no simulator:
-- **unit** (`tests/unit/`): the vector reader and `ReplayDevice`, GoogleTest;
-- **replay** (`tests/replay/`): the scenario `firmware/tb/common/replay_vectors.py` writes from the Python models,
-  played into the ring by `ReplayDevice` (wrap, torn entries, a full ring, the host's ring rules);
+- **unit** (`tests/unit/`): the vector reader, `ReplayDevice`, the CSR layer, the configuration and the driver's
+  error paths on `MockDevice` (GoogleMock), GoogleTest;
+- **replay** (`tests/replay/`): the scenarios the Python side writes from its models, played by `ReplayDevice`:
+  the ring (`replay_vectors.py`: wrap, torn entries, a full ring, the host's ring rules) and the driver
+  (`driver_vectors.py`: each configuration's whole load sequence, and the counters);
+- **no exceptions** (`lib.no_exceptions.*`): each `libhft` source compiled once more with `-fno-exceptions`;
 - **features** (`tests/features/`): `include/hft/features.hpp` compiled with each feature removed, one below the
   version it needs and at exactly it, so every check is shown to stop the build.
 
-`just cpp` writes the replay vectors, builds in Release and runs them in seconds; arguments go to ctest
+`just cpp` writes the replay and driver vectors, builds in Release and runs them in seconds; arguments go to ctest
 (`just cpp -R Replay`, `just cpp --output-on-failure`). `just cpp-san` builds every target, GoogleTest included,
 in Debug with `-fsanitize=address,undefined -fno-sanitize-recover=all` and `-D_GLIBCXX_ASSERTIONS`, and adds the
 sanitizer test (`tests/san/`): a heap overflow, a signed overflow and a vector index past the end must each stop
@@ -323,9 +329,9 @@ same `hft::Device` interface (`software/include/hft/device.hpp`) a board will im
   (`-Wall --assert --x-assign unique --x-initial unique`) and the assertion filelists are compiled in, so an
   assertion fails the C++ run as it fails a cocotb test.
 - The smoke test (`software/tests/cosim/smoke_test.cpp`) runs a vector file that
-  `firmware/tb/common/cosim_vectors.py` writes from the Python models: the software contract after reset, packets
-  that fire a rule, a bad FCS, a duplicate, a host order through the mailbox, and every expected ring entry, TX
-  frame and snapshot counter. The C++ side only executes and compares; it has no golden model of its own. The
+  `firmware/tb/common/cosim_vectors.py` writes from the Python models: a configuration `hft::Driver` loads (the
+  software contract after reset, on a ring memory full of stale bytes), packets that fire a rule, a bad FCS, a duplicate, a host order through the mailbox, and every expected ring entry, TX
+  frame and snapshot counter; the snapshots are the driver's. The C++ side only executes and compares; it has no golden model of its own. The
   timestamps the models cannot predict are listed as masked fields and checked for order and range instead.
   `tb/selftest/test_cosim_vectors.py` checks the generator.
 - `just cosim` writes the vectors into `build/cosim/`, configures `software/` with `HFT_COSIM=ON` (Verilator's

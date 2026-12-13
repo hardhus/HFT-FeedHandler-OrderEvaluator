@@ -38,7 +38,7 @@ for the RTL rules.
 | `firmware/constraints/` | Netlist-driven CDC constraints (`cdc.tcl`) |
 | `firmware/lint/` | Verilator waivers and Verible format flags |
 | `scripts/` | Bootstrap, setup and doctor scripts; `gen_csr.sh` (PeakRDL) |
-| `software/` | C++ host side ([`software/README.md`](software/README.md)): the `hft::Device` interface and the C++23 feature check (`include/hft/`), generated headers (`include/gen/`: CSR map, ring descriptors), the test devices (`devices/`: `ReplayDevice`, the Verilator `SimDevice`, their shared vector reader) and the GoogleTest suites (`tests/`) |
+| `software/` | C++ host side ([`software/README.md`](software/README.md)): the host library `libhft` (`lib/`, `include/hft/`: the `hft::Device` interface, typed CSR access, the driver), generated headers (`include/gen/`: CSR map, ring descriptors), the test devices (`devices/`: `ReplayDevice`, the Verilator `SimDevice`, `MockDevice`, their shared vector reader) and the GoogleTest suites (`tests/`) |
 
 ## Stack
 
@@ -201,6 +201,22 @@ F9 closes the RTL round; the C++ host side comes next.
     `_GLIBCXX_ASSERTIONS`) in `just ci`, with a test that each tool stops its kind of bug. `just cpp`, `just cpp-san`
     and the Windows forwarders. CI installs GCC 14 on Ubuntu 24.04 (x64 and arm64).
   - 47 mutants of the phase: 46 caught by a named test, one closed by a CI run (the doctor's compiler check).
+- **C1, device and CSR driver:** `libhft`, the host library, in [`software/`](software/README.md).
+  - Typed register access from the generated map: every register with its access (a read-only one cannot be
+    written, nor a write-only one read: neither compiles), fields from the generated masks, filters by a constant
+    index, the bitmaps and the TX template written whole; a selftest checks every declaration against the RDL.
+    64-bit counters: snapshot ones LO then HI, live ones HI, LO, HI.
+  - `hft::Driver` loads a configuration by the core's software contract after reset, in its order, checking every
+    status and error bit, and starts over when a reset hit the load; it keeps `cfg_epoch`. It reads a whole STATS
+    snapshot into one structure and the live counters; a snapshot request that timed out is waited for before the
+    next one. Errors return as `std::expected`; the library throws nothing (a test compiles each file without
+    exceptions).
+  - Tested three ways: the whole register sequence the Python side writes from the contract and the models, played
+    by `ReplayDevice`; the error paths on `MockDevice` (GoogleMock); and the co-simulation, where the driver loads
+    `HFT_Core` and takes the snapshots, with the ring memory full of stale bytes before the load.
+  - 28 mutants in the phase's gate, each caught by a named test (more while the steps were written).
+  - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (1003 tests, 2 long ones,
+    `just cpp-san` and `just cosim` with 128 and 127 C++ tests).
 
 ## Latency
 
