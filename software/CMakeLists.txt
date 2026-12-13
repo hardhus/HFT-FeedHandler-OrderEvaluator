@@ -8,8 +8,8 @@
 #   tests/features/   include/hft/features.hpp stops the build for each missing feature
 #   tests/san/        the sanitizer build stops each kind of bug (HFT_SANITIZE only as a test)
 #   tests/cosim/      the co-simulation smoke test (HFT_COSIM only)
-# `just cpp` builds and runs the unit and replay tests, `just cpp-san` the same with HFT_SANITIZE=ON, `just cosim`
-# adds HFT_COSIM=ON; each generates its vectors first.
+# `just cpp` builds and runs the unit, replay and features tests, `just cpp-san` the same with HFT_SANITIZE=ON (and
+# tests/san), `just cosim` adds HFT_COSIM=ON; each generates its vectors first.
 cmake_minimum_required(VERSION 3.20)
 project(hft_software LANGUAGES CXX)
 

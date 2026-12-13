@@ -26,7 +26,7 @@ installed system-wide except a few apt packages.
 git clone https://github.com/hardhus/HFT-FeedHandler-OrderEvaluator.git
 cd HFT-FeedHandler-OrderEvaluator
 ./scripts/bootstrap.sh     # apt prerequisites (asks for sudo once), uv, just, pinned tools, Python env
-just ci                    # doctor + gen-check + lint + formal + test + cosim + test-long + coverage
+just ci                    # doctor + gen-check + lint + formal + test + cpp-san + cosim + test-long + coverage
 ```
 
 `bootstrap.sh` installs uv and just into `~/.local/bin` and then runs `just setup`. It is idempotent: a second run
@@ -67,6 +67,8 @@ just gen-check            # fail if a generated file differs from a fresh `just 
 just test                 # the cocotb tests, in parallel, without the long ones
 just test-long            # the long tests only (marker long): minutes each; `just ci` and GitHub run them
 just cosim                # C++ co-simulation: HFT_Core under Verilator (CMake), smoke test against Python vectors
+just cpp                  # the C++ tests without a simulator (unit, replay, features.hpp); args go to ctest
+just cpp-san              # the same with ASan, UBSan and libstdc++'s assertions, plus the sanitizer test
 just test-one reset_sync  # tests matching a name (pytest -k)
 just test-one net_model   # golden-model self-tests only (no simulator, seconds)
 just waves reset_sync     # re-run with FST tracing and print the .fst paths
@@ -93,6 +95,11 @@ just stress               # the clock-ratio matrix and the full-length line-rate
   `pyproject.toml` (`[tool.ruff]`: 120 columns; an explicit rule set, ruff's classic default plus import sorting, so
   a ruff upgrade does not widen the gate). ruff is a dev dependency pinned in `uv.lock`, so `just setup` and CI
   install the same version everywhere, and `just doctor` reports it. `just fmt` formats and sorts the imports.
+- **clang-format + clang-tidy:** every C++ file under `software/` except the generated headers (`just cpp-files`
+  prints the list). The settings are `software/.clang-format` and `software/.clang-tidy` (each disabled check with
+  its reason); both tools are pinned in `uv.lock`. clang-tidy needs a compile database: `just lint` configures
+  `software/` without building it (`$HFT_BUILD_DIR/lint/cmake`). The co-simulation files need Verilator's build, so
+  `just cosim` runs clang-tidy on them instead. `just fmt` runs clang-format in place.
 
 The SV list comes from the filelists (`just sv-files` prints it), so a new file is linted as soon as it is listed.
 
@@ -100,7 +107,8 @@ Build outputs go to `build/` (the simulator builds to `$HFT_BUILD_DIR` if `.env.
 the WSL disk is much faster than `/mnt/d`, see `.env.example`):
 - `build/sim/<top>_<hash>/` holds one cocotb build per configuration, with one `run_<hash>/` per runtime environment;
 - `build/svtb/` holds SV-testbench builds;
-- `build/cosim/` holds the co-simulation vectors (`smoke.vec`) and its CMake build;
+- `build/cosim/` holds the co-simulation vectors (`smoke.vec`, `replay.vec`) and its CMake build;
+- `build/cpp/` and `build/cpp-san/` hold the C++ test builds without the simulator, each with its `replay.vec`;
 - `build/test-results.xml` is the JUnit report.
 
 ### Builds, seeds and reproducing a failure
@@ -282,6 +290,25 @@ cocotb 2.1 but emits `DeprecationWarning`s.
 Open waveforms with GTKWave or Surfer. Both ship with OSS CAD Suite and open through WSLg, for example
 `.tools/oss-cad-suite/bin/surfer build/sim/.../dump.fst`. Any Windows viewer works too.
 
+### C++ tests (`just cpp`, `just cpp-san`)
+
+The host side (`software/`, see [`software/README.md`](../software/README.md)) is one CMake project; its tests run
+through ctest and need no simulator:
+- **unit** (`tests/unit/`): the vector reader and `ReplayDevice`, GoogleTest;
+- **replay** (`tests/replay/`): the scenario `firmware/tb/common/replay_vectors.py` writes from the Python models,
+  played into the ring by `ReplayDevice` (wrap, torn entries, a full ring, the host's ring rules);
+- **features** (`tests/features/`): `include/hft/features.hpp` compiled with each feature removed, one below the
+  version it needs and at exactly it, so every check is shown to stop the build.
+
+`just cpp` writes the replay vectors, builds in Release and runs them in seconds; arguments go to ctest
+(`just cpp -R Replay`, `just cpp --output-on-failure`). `just cpp-san` builds every target, GoogleTest included,
+in Debug with `-fsanitize=address,undefined -fno-sanitize-recover=all` and `-D_GLIBCXX_ASSERTIONS`, and adds the
+sanitizer test (`tests/san/`): a heap overflow, a signed overflow and a vector index past the end must each stop
+the program with its own tool's message. `just ci` runs `cpp-san`; `just cosim` runs the plain tests as well.
+
+`just doctor` checks the compiler CMake will use (`$CXX`, else `g++`) against `features.hpp`. Ubuntu 24.04 ships
+GCC 13: install `g++-14` and set `CC=gcc-14 CXX=g++-14` (CI does this). Debian 13 and the Pi's OS have GCC 14.
+
 ### C++ co-simulation (`just cosim`)
 
 The host side's first code runs against the RTL: `HFT_Core` is verilated into a C++ library and driven through the
@@ -300,7 +327,8 @@ same `hft::Device` interface (`software/include/hft/device.hpp`) a board will im
   `tb/selftest/test_cosim_vectors.py` checks the generator.
 - `just cosim` writes the vectors into `build/cosim/`, configures `software/` with `HFT_COSIM=ON` (Verilator's
   CMake package from the pinned OSS CAD Suite, C++23), builds and runs `ctest`: the scenario with two seeds
-  (Verilator's random reset values and the `tready` pattern). It is part of `just ci`, so it runs on x64, arm64 and the Pi.
+  (Verilator's random reset values and the `tready` pattern) and the tests of `just cpp`. Then clang-tidy checks the
+  co-simulation files with this build's compile database. It is part of `just ci`, so it runs on x64, arm64 and the Pi.
 
 ### Formal proofs (`just formal`)
 
@@ -413,5 +441,6 @@ The project file is generated and never committed. Sources come from the same fi
 | Lint does not flag a signal named `*unused*` | Verilator ignores names matching `--unused-regexp` (`*unused*`) on purpose |
 | `Unsupported arch` | 32-bit Pi OS is not supported. Install the 64-bit image |
 | Wrong `python` inside recipes | Do not source OSS CAD Suite's `environment` script; the justfile only adds its `bin/` to `PATH` |
+| `just doctor`: `g++ ... lacks a C++23 feature the host side uses` | GCC is older than 14: install `g++-14` and set `CC=gcc-14 CXX=g++-14` (for example in `.env.local`) |
 | Verilator too old or broken | `scripts/build-verilator.sh [tag]` builds a pinned Verilator into `.tools/verilator` |
 | XSIM `compile.bat is not recognized` | The environment variable `NoDefaultCurrentDirectoryInExePath` is set; unset it for Vivado |

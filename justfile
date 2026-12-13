@@ -273,7 +273,7 @@ gen-check:
     [ $fail = 0 ] && echo "gen-check: generated files are up to date" || { echo "gen-check: FAILED (run: just gen)"; exit 1; }
 
 # Verilator C++ co-simulation (audit/15 §2.7): vectors from the Python models, HFT_Core with its assertions built by
-# CMake (verilate()), the smoke test through ctest (two seeds), with the C++ unit and replay tests. Output under
+# CMake (verilate()), the smoke test through ctest (two seeds), with the tests of `just cpp`. Output under
 # $HFT_BUILD_DIR/cosim.
 [script("bash")]
 [unix]
@@ -289,13 +289,15 @@ cosim:
     # clang-tidy on the co-simulation files, which need the Verilator build (`just lint` checks the rest).
     just cpp-files | grep -E '^software/(devices/sim|tests/cosim)/.*\.cpp$' | just cpp-tidy "$out/cmake"
 
-# The C++ unit and replay tests, no simulator (Release, $HFT_BUILD_DIR/cpp); arguments go to ctest (e.g. -R Replay)
+# The C++ tests without a simulator: unit, replay, features.hpp (Release, $HFT_BUILD_DIR/cpp); arguments go to
+# ctest (e.g. -R Replay)
 [positional-arguments]
 [unix]
 cpp *ARGS:
     just cpp-tests cpp Release OFF "$@"
 
-# The same tests with ASan, UBSan and libstdc++'s assertions (Debug, $HFT_BUILD_DIR/cpp-san); arguments go to ctest
+# The same tests and the sanitizer test, with ASan, UBSan and libstdc++'s assertions (Debug, $HFT_BUILD_DIR/cpp-san);
+# arguments go to ctest
 [positional-arguments]
 [unix]
 cpp-san *ARGS:
@@ -463,7 +465,7 @@ gen-check:
 cosim:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just cosim"
 
-# The C++ unit and replay tests in WSL (arguments go to ctest)
+# The C++ tests without a simulator in WSL (arguments go to ctest)
 [windows]
 [positional-arguments]
 [script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]

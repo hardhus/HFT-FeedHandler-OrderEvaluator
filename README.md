@@ -38,7 +38,7 @@ for the RTL rules.
 | `firmware/constraints/` | Netlist-driven CDC constraints (`cdc.tcl`) |
 | `firmware/lint/` | Verilator waivers and Verible format flags |
 | `scripts/` | Bootstrap, setup and doctor scripts; `gen_csr.sh` (PeakRDL) |
-| `software/` | C++ host side: the `hft::Device` interface (`include/hft/`), generated headers (`include/gen/`: CSR map, ring descriptors), the Verilator co-simulation device (`devices/sim/`) and its smoke test (`tests/cosim/`) |
+| `software/` | C++ host side ([`software/README.md`](software/README.md)): the `hft::Device` interface and the C++23 feature check (`include/hft/`), generated headers (`include/gen/`: CSR map, ring descriptors), the test devices (`devices/`: `ReplayDevice`, the Verilator `SimDevice`, their shared vector reader) and the GoogleTest suites (`tests/`) |
 
 ## Stack
 
@@ -49,7 +49,8 @@ for the RTL rules.
 - **Synthesis checks (optional):** AMD Vivado (OOC timing/`report_cdc` gate, XSIM for the cross-simulator FIFO test)
 - **Registers:** SystemRDL 2.0, PeakRDL (regblock, C header, Markdown)
 - **Tooling:** just, uv, pinned OSS CAD Suite (Linux x86_64 and arm64)
-- **Software:** C++23 (GCC 14 or newer)
+- **Software:** C++23 (GCC 14 or newer), CMake, GoogleTest/GoogleMock; clang-format and clang-tidy; ASan, UBSan
+  and libstdc++'s assertions in a sanitizer build
 
 ## Status
 
@@ -187,6 +188,19 @@ for the RTL rules.
     Nasdaq windows through the RTL (`itch-real-rtl`).
 
 F9 closes the RTL round; the C++ host side comes next.
+
+- **C0, C++ infrastructure:** the base every later C++ phase builds on, in [`software/`](software/README.md).
+  - C++23 with GCC 14 or newer: `include/hft/features.hpp` checks every language and library feature the code uses
+    by its feature-test macro, and a test removes each one in turn to prove the check stops the build.
+  - One CMake project (`devices/`, `tests/`); every source belongs to a target (selftest). GoogleTest and GoogleMock
+    pinned and built from source without network.
+  - `ReplayDevice`: a scenario from the Python models played into the ring with no simulator, as the ring writer
+    does (phase, `ring_idx`, wrap, a full ring, torn entries), checking the host's ring rules. The vector reader is
+    shared with the co-simulation's `SimDevice`.
+  - clang-format and clang-tidy (pinned) in `just lint`, every finding an error; a sanitizer build (ASan, UBSan,
+    `_GLIBCXX_ASSERTIONS`) in `just ci`, with a test that each tool stops its kind of bug. `just cpp`, `just cpp-san`
+    and the Windows forwarders. CI installs GCC 14 on Ubuntu 24.04 (x64 and arm64).
+  - 47 mutants of the phase: 46 caught by a named test, one closed by a CI run (the doctor's compiler check).
 
 ## Latency
 
