@@ -153,8 +153,9 @@ void Driver::load_feed() {
   csr::write(dev, csr::kResyncSeqHi, hi32(feed.resync_seq));
   csr::write(dev, csr::kItchCtrl,
              csr::ItchClassEn::put(feed.class_en) | csr::ItchClassFilter::put(feed.class_filter));
-  csr::write(dev, csr::kFeedCommit, csr::FeedCommitCommit::put(1));
-  ++epoch_;  // FEED_COMMIT with commit set (core README FEED, host rule 7)
+  csr::write(dev, csr::kFeedCommit,
+             csr::FeedCommitCommit::put(1) | csr::FeedCommitResync::put(feed.resync ? 1 : 0));
+  ++epoch_;  // one FEED_COMMIT write with commit set: one count (core README FEED, host rule 7)
 }
 
 Result<void> Driver::load_order(const OrderPathConfig& order) {

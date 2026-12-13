@@ -50,8 +50,8 @@ TEST_P(DriverReplay, LoadsTheWholeContract) {
 // Each name is a scenario of driver_vectors.py; test_driver_vectors.py checks that the two lists
 // are the same.
 INSTANTIATE_TEST_SUITE_P(Scenarios, DriverReplay,
-                         testing::Values("feed_only", "order_no_rules", "one_rule", "three_rules",
-                                         "all_rules"),
+                         testing::Values("feed_only", "feed_resync", "order_no_rules", "one_rule",
+                                         "three_rules", "all_rules"),
                          [](const testing::TestParamInfo<const char*>& i) {
                            return std::string(i.param);
                          });

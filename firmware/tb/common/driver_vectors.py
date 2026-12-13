@@ -14,6 +14,7 @@ PYTHONPATH)
 
 import random
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from model.csr import addr
@@ -39,8 +40,8 @@ def model_rule(r: RuleCfg) -> Rule:
 
 
 def load_lines(iova: int, net: NetCfg, symbols: set[int], ring_log2: int, feed: FeedCfg,
-               order: OrderPath | None) -> list[str]:  # fmt: skip
-    out = [f"memory {iova:x} {ENTRY_BYTES << ring_log2:x}", *cfg_lines(net, symbols, ring_log2, feed, order)]
+               order: OrderPath | None, resync: bool = False) -> list[str]:  # fmt: skip
+    out = [f"memory {iova:x} {ENTRY_BYTES << ring_log2:x}", *cfg_lines(net, symbols, ring_log2, feed, order, resync)]
 
     def w(a: int, d: int) -> None:
         out.append(f"csr_w {a:x} {d & 0xFFFF_FFFF:x}")
@@ -75,7 +76,7 @@ def load_lines(iova: int, net: NetCfg, symbols: set[int], ring_log2: int, feed: 
     # 5. FEED with ITCH_CTRL; 6. both commits in effect
     for a, d in feed.writes():
         w(a, d)
-    w(addr("FEED.FEED_COMMIT"), 1)
+    w(addr("FEED.FEED_COMMIT"), 1 | int(resync) << 1)  # one write: commit, and resync if asked
     r(addr("NET.NET_STATUS"), 0)
     r(addr("FEED.FEED_STATUS"), 0)
     if order is not None:
@@ -139,6 +140,10 @@ def scenarios() -> dict[str, list[str]]:
     return {
         # No order path: steps 7 and 8 are skipped, kill stays 1. A small ring below 4 GiB.
         "feed_only": load_lines(0x2000_0000, NET, {5, 70}, 4, FEED, None),
+        # The expected sequence number set at the load (resync_learn 0, a value above 2^32).
+        "feed_resync": load_lines(
+            0x2000_0000, NET, {5}, 4, replace(FEED, resync_learn=0, resync_seq=0x1_0000_0005), None, resync=True
+        ),  # fmt: skip
         # An order path without rules: no RULE_* write at all.
         "order_no_rules": load_lines(big, NET, {5}, 6, FEED, order),
         "one_rule": load_lines(big, NET, {5}, 6, FEED, OrderPath(LIMITS, TX, 1, 1000, frozenset({5}), {0: RULE})),

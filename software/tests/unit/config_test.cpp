@@ -60,7 +60,8 @@ TEST(ConfigReader, ReadsThePythonWritersSample) {
                                      .session = session,
                                      .resync_seq = 0x0102'0304'0506'0708,
                                      .class_en = 0x2B,
-                                     .class_filter = 0x14}));
+                                     .class_filter = 0x14,
+                                     .resync = true}));
 
   if (!c.order) {
     FAIL() << "no order path";
@@ -120,7 +121,7 @@ std::string minimal() {
   return s +
          "cfg ring size_log2=4\n"
          "cfg feed enable=0 session_check=0 resync_learn=0 filter_mask=0 "
-         "session=00000000000000000000 resync_seq=0 class_en=0 class_filter=0\n";
+         "session=00000000000000000000 resync_seq=0 class_en=0 class_filter=0 resync=0\n";
 }
 
 std::string order_path() {

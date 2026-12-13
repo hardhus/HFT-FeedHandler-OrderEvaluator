@@ -68,6 +68,12 @@ struct FeedConfig {  // FEED_CTRL, SESSION_*, RESYNC_SEQ_*, and ITCH_CTRL (FEED_
   uint64_t resync_seq = 0;
   uint8_t class_en = 0;  // ITCH_CTRL, 6 bits each
   uint8_t class_filter = 0;
+  // FEED_COMMIT.resync with the load's commit (contract step 5, "with a resync if needed"): with
+  // resync_learn 0 the feed starts in sync at resync_seq, so the first packet after a reset shows a
+  // gap or a duplicate against it. Without it the feed starts out of sync and takes the first
+  // packet as it comes. Like the budget and the next UserRefNum, the expected sequence number is
+  // running state: whoever tracks the feed keeps resync_seq current (audit/20 decision 10).
+  bool resync = false;
   friend bool operator==(const FeedConfig&, const FeedConfig&) = default;
 };
 

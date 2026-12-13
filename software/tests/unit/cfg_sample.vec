@@ -13,7 +13,7 @@ cfg symbol 5
 cfg symbol 46
 cfg symbol ffff
 cfg ring size_log2=6
-cfg feed enable=1 session_check=0 resync_learn=1 filter_mask=a5 session=53455353494f4e5f4142 resync_seq=102030405060708 class_en=2b class_filter=14
+cfg feed enable=1 session_check=0 resync_learn=1 filter_mask=a5 session=53455353494f4e5f4142 resync_seq=102030405060708 class_en=2b class_filter=14 resync=1
 cfg risk max_qty=f423f max_notional=8000000000000001 refill=3 period=10 burst=400
 cfg locate_allow 5
 cfg locate_allow 1f

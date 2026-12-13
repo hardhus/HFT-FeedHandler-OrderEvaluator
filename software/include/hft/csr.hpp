@@ -111,6 +111,8 @@ using FeedCtrlFilterMask =
 using Session2Bytes = Field<HFT_CSR__FEED__SESSION_2__BYTES_bm, HFT_CSR__FEED__SESSION_2__BYTES_bp>;
 using FeedCommitCommit =
     Field<HFT_CSR__FEED__FEED_COMMIT__COMMIT_bm, HFT_CSR__FEED__FEED_COMMIT__COMMIT_bp>;
+using FeedCommitResync =
+    Field<HFT_CSR__FEED__FEED_COMMIT__RESYNC_bm, HFT_CSR__FEED__FEED_COMMIT__RESYNC_bp>;
 using FeedCommitBusy =
     Field<HFT_CSR__FEED__FEED_STATUS__COMMIT_BUSY_bm, HFT_CSR__FEED__FEED_STATUS__COMMIT_BUSY_bp>;
 

@@ -115,7 +115,7 @@ class Reader {
       once(feed_);
       feed(take(l, 2,
                 {"enable", "session_check", "resync_learn", "filter_mask", "session", "resync_seq",
-                 "class_en", "class_filter"}));
+                 "class_en", "class_filter", "resync"}));
     } else {
       order_line(l, block);
     }
@@ -139,7 +139,8 @@ class Reader {
                          .session = bytes<kSessionBytes>(f, "session"),
                          .resync_seq = num<uint64_t>(f, "resync_seq"),
                          .class_en = num<uint8_t>(f, "class_en"),
-                         .class_filter = num<uint8_t>(f, "class_filter")};
+                         .class_filter = num<uint8_t>(f, "class_filter"),
+                         .resync = num<bool>(f, "resync")};
   }
 
   void order_line(const Line& l, const std::string& block) {

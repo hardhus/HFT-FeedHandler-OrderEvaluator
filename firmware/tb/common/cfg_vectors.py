@@ -6,7 +6,8 @@ is software/devices/vectors/config_reader.cpp.
   cfg filter <i> ip=<h> port=<h> en=<b>               every filter, 0 to 7, once
   cfg symbol <locate>                                  one per subscribed locate
   cfg ring size_log2=<h>
-  cfg feed enable=<b> ... class_filter=<h>             FeedCfg's fields in order; session as 10 bytes
+  cfg feed enable=<b> ... class_filter=<h> resync=<b>  FeedCfg's fields in order, session as 10 bytes; resync:
+                                                       FEED_COMMIT.resync with the load's commit
   The order path, all or none of (each once; rule and locate_allow as many as wanted):
   cfg risk max_qty=<h> max_notional=<h> refill=<h> period=<h> burst=<h>
   cfg locate_allow <locate>
@@ -52,12 +53,13 @@ def _kv(obj) -> str:
     return " ".join(f"{f.name}={_value(f.name, v)}" for f, v in zip(fields(obj), astuple(obj), strict=True))
 
 
-def cfg_lines(net: NetCfg, symbols: Iterable[int], ring_log2: int, feed: FeedCfg, order: OrderPath | None) -> list[str]:
+def cfg_lines(net: NetCfg, symbols: Iterable[int], ring_log2: int, feed: FeedCfg, order: OrderPath | None,
+              resync: bool = False) -> list[str]:  # fmt: skip
     out = [f"cfg net rx_en={net.rx_en:x} accept_bcast={net.accept_bcast:x} mac={net.mac:x}"]
     out += [f"cfg filter {i} ip={net.ip[i]:x} port={net.port[i]:x} en={net.en[i]:x}" for i in range(N_FILTERS)]
     out += [f"cfg symbol {loc:x}" for loc in sorted(set(symbols))]
     out.append(f"cfg ring size_log2={ring_log2:x}")
-    out.append(f"cfg feed {_kv(feed)}")
+    out.append(f"cfg feed {_kv(feed)} resync={int(resync)}")
     if order is None:
         return out
     out.append(f"cfg risk {_kv(order.limits)}")
@@ -86,7 +88,7 @@ def sample() -> list[str]:
                                cross_type=ord("C")),
                       userref=0x1234_5678, budget=0x3E8, locate_allow=frozenset({5, 31, 32, 0xFFFF}),
                       rules={0: rule0, 6: rule6})  # fmt: skip
-    return cfg_lines(net, {0, 5, 70, 0xFFFF}, 6, feed, order)
+    return cfg_lines(net, {0, 5, 70, 0xFFFF}, 6, feed, order, resync=True)
 
 
 def sample_text() -> str:

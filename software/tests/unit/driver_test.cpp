@@ -95,6 +95,20 @@ TEST(Driver, WithoutAnOrderPathKillStaysOn) {
   EXPECT_TRUE(d.load().has_value());
 }
 
+// Contract step 5: one FEED_COMMIT write, with resync if asked; it counts once in cfg_epoch.
+TEST(Driver, AsksAResyncWithTheFeedCommitOnlyIfConfigured) {
+  for (const bool resync : {false, true}) {
+    Core dev;
+    Config c = config();
+    c.feed.resync = resync;
+    EXPECT_CALL(dev, csr_write32(csr::kFeedCommit.addr(), _)).Times(0);
+    EXPECT_CALL(dev, csr_write32(csr::kFeedCommit.addr(), resync ? 3 : 1));
+    Driver d(dev, c);
+    EXPECT_TRUE(d.load().has_value());
+    EXPECT_EQ(d.cfg_epoch(), 1) << resync;
+  }
+}
+
 // 0xFFFFFFFF is what a vanished PCIe device reads; nothing is written to it.
 TEST(Driver, RefusesAnotherIdBeforeAnyWrite) {
   Core dev;
