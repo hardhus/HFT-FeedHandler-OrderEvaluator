@@ -1,8 +1,8 @@
 # Unit tests: GoogleTest, no simulator (audit/17 section 5, level 1).
 include(GoogleTest)
 
-add_executable(hft_unit_tests vectors_test.cpp replay_device_test.cpp)
-target_link_libraries(hft_unit_tests PRIVATE hft_vectors hft_replay GTest::gtest_main)
+add_executable(hft_unit_tests vectors_test.cpp replay_device_test.cpp csr_test.cpp)
+target_link_libraries(hft_unit_tests PRIVATE hft hft_mock hft_vectors hft_replay GTest::gtest_main)
 target_compile_options(hft_unit_tests PRIVATE ${HFT_WARNINGS})
 # One ctest entry per test, found when ctest runs (not at build time).
 gtest_discover_tests(hft_unit_tests DISCOVERY_MODE PRE_TEST)

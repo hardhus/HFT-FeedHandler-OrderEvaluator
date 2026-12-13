@@ -539,3 +539,71 @@ def test_header_check_covers_the_anchors():
         last = address + (entries - 1) * width // 8
         for anchor in (f"OFS({path}.mem, 0x{address:04X})", f"OFS({path}.mem[{entries - 1}], 0x{last:04X})"):
             assert anchor in text, f"csr_header_check.cpp lacks {anchor}"
+
+
+CPP_CSR = REPO / "software" / "include" / "hft" / "csr.hpp"
+CPP_KINDS = {"kRead": "RO", "kWrite": "WO", "kReadWrite": "RW"}
+OFFSETOF = r"at\(offsetof\(hft_csr_t, ([\w.\[\]]+)\)\)"
+
+
+def cpp_access_mismatches(text: str) -> list[str]:
+    """Declarations of hft/csr.hpp that disagree with the RDL: a register whose Access is not its sw access, a
+    path the RDL lacks, a 64-bit counter whose halves are not read-only registers, and a declaration that does not
+    take its address from offsetof (it could not be checked), and a counter declared live (HI, LO, HI) that the
+    generated header holds as a snapshot counter, or the other way round."""
+    regs = regs_by_path()
+    header = (REPO / "software" / "include" / "gen" / "hft_csr.h").read_text(encoding="utf-8")
+    live = set(re.findall(r"hft_csr__counter64_live_t (\w+);", header))
+    text = re.sub(r"//[^\n]*", "", text)
+
+    def kind(path: str) -> str | None:
+        if path not in regs:
+            return None
+        r = regs[path]
+        return {(True, True): "RW", (True, False): "RO", (False, True): "WO"}.get((r.readable, r.writable))
+
+    out = []
+    regs_found = re.findall(rf"\bReg<{OFFSETOF}, Access::(\w+)>", text)
+    counters = re.findall(rf"\b(Live)?Counter64<{OFFSETOF}>", text)
+    declared = len(re.findall(r"\bReg<(?!uint32_t)", text)) + len(re.findall(r"\b(?:Live)?Counter64<(?!Lo\b)", text))
+    if declared != len(regs_found) + len(counters):
+        out.append(f"{declared - len(regs_found) - len(counters)} declaration(s) not in the offsetof form")
+    for path, access in regs_found:
+        if kind(path) != CPP_KINDS.get(access):
+            out.append(f"{path}: {access}, RDL {kind(path)}")
+    for is_live, path in counters:
+        if bool(is_live) != (path.split(".")[-1] in live):
+            out.append(
+                f"{path}: declared {'live' if is_live else 'snapshot'}, header {'live' if not is_live else 'snapshot'}"
+            )
+        for half in (f"{path}.LO", f"{path}.HI"):
+            if kind(half) != "RO":
+                out.append(f"{half}: counter half, RDL {kind(half)}")
+    return out
+
+
+def test_cpp_register_access_matches_the_rdl():
+    """audit/20 S1: hft/csr.hpp's hand-written access kinds (they decide what compiles) equal the RDL's."""
+    text = CPP_CSR.read_text(encoding="utf-8")
+    assert re.search(r"\bReg<at\(", text), "no register found in hft/csr.hpp"
+    assert cpp_access_mismatches(text) == []
+    # The check itself: a wrong kind, an unknown path, a counter the RDL lacks, a raw address and both counter kinds
+    # swapped.
+    fake = """
+        inline constexpr Reg<at(offsetof(hft_csr_t, NET.NET_STATUS)), Access::kReadWrite> a{};
+        inline constexpr Reg<at(offsetof(hft_csr_t, NET.NO_SUCH)), Access::kRead> b{};
+        inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.RESYNC_SEQ))> c{};
+        inline constexpr Counter64<at(offsetof(hft_csr_t, RING.RING_WRITTEN))> f{};
+        inline constexpr LiveCounter64<at(offsetof(hft_csr_t, GLOBAL.TS_SNAPSHOT))> g{};
+        inline constexpr Reg<0x0110, Access::kRead> d{};  // Reg<at(offsetof(hft_csr_t, X)), Access::kRead> in a comment
+        inline constexpr Reg<at(offsetof(hft_csr_t, GLOBAL.ID)), Access::kRead> e{};
+    """
+    assert cpp_access_mismatches(fake) == [
+        "1 declaration(s) not in the offsetof form",
+        "NET.NET_STATUS: kReadWrite, RDL RO",
+        "NET.NO_SUCH: kRead, RDL None",
+        "FEED.RESYNC_SEQ.LO: counter half, RDL None",
+        "FEED.RESYNC_SEQ.HI: counter half, RDL None",
+        "RING.RING_WRITTEN: declared snapshot, header live",
+        "GLOBAL.TS_SNAPSHOT: declared live, header snapshot",
+    ]

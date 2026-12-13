@@ -1,5 +1,7 @@
 # C++ host side (audit/17 §2, audit/19 S1). One project; each directory lists its own sources:
 #   include/          published interfaces (hft/) and generated headers (gen/), as the hft_headers target
+#   lib/              libhft (target hft): the host library, no exceptions (audit/20)
+#   devices/mock/     MockDevice: hft::Device as a GoogleMock mock, for the library's tests
 #   devices/vectors/  the vector file reader the test devices share
 #   devices/replay/   ReplayDevice: a scenario from the Python models played into the ring, no simulator
 #   devices/sim/      SimDevice: HFT_Core under Verilator (HFT_COSIM only)
@@ -47,6 +49,8 @@ endif()
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 add_subdirectory(${HFT_GOOGLETEST_DIR} ${CMAKE_BINARY_DIR}/googletest EXCLUDE_FROM_ALL)
 
+add_subdirectory(lib)
+add_subdirectory(devices/mock)
 add_subdirectory(devices/vectors)
 add_subdirectory(devices/replay)
 add_subdirectory(tests/unit)
