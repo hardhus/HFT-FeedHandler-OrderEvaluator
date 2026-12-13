@@ -5,6 +5,8 @@
 #   devices/sim/      SimDevice: HFT_Core under Verilator (HFT_COSIM only)
 #   tests/unit/       unit tests (GoogleTest)
 #   tests/replay/     tests on scenarios from firmware/tb/common/replay_vectors.py (ReplayDevice)
+#   tests/features/   include/hft/features.hpp stops the build for each missing feature
+#   tests/san/        the sanitizer build stops each kind of bug (HFT_SANITIZE only as a test)
 #   tests/cosim/      the co-simulation smoke test (HFT_COSIM only)
 # `just cpp` builds and runs the unit and replay tests, `just cpp-san` the same with HFT_SANITIZE=ON, `just cosim`
 # adds HFT_COSIM=ON; each generates its vectors first.
@@ -49,6 +51,8 @@ add_subdirectory(devices/vectors)
 add_subdirectory(devices/replay)
 add_subdirectory(tests/unit)
 add_subdirectory(tests/replay)
+add_subdirectory(tests/features)
+add_subdirectory(tests/san)
 
 if(HFT_COSIM)
   add_subdirectory(devices/sim)

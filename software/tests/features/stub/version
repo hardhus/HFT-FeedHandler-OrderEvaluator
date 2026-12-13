@@ -1,0 +1,48 @@
+// A stand-in for <version> in the features.hpp tests (../CMakeLists.txt): the real header, then the
+// feature-test macros the test names changed. -DHFT_SET_<name>=N sets __cpp_lib_<name> to N, and N = 0
+// takes it away.
+#pragma once
+
+#include_next <version>
+
+#ifdef HFT_SET_expected
+#undef __cpp_lib_expected
+#if HFT_SET_expected != 0
+#define __cpp_lib_expected HFT_SET_expected
+#endif
+#endif
+
+#ifdef HFT_SET_byteswap
+#undef __cpp_lib_byteswap
+#if HFT_SET_byteswap != 0
+#define __cpp_lib_byteswap HFT_SET_byteswap
+#endif
+#endif
+
+#ifdef HFT_SET_unreachable
+#undef __cpp_lib_unreachable
+#if HFT_SET_unreachable != 0
+#define __cpp_lib_unreachable HFT_SET_unreachable
+#endif
+#endif
+
+#ifdef HFT_SET_to_underlying
+#undef __cpp_lib_to_underlying
+#if HFT_SET_to_underlying != 0
+#define __cpp_lib_to_underlying HFT_SET_to_underlying
+#endif
+#endif
+
+#ifdef HFT_SET_print
+#undef __cpp_lib_print
+#if HFT_SET_print != 0
+#define __cpp_lib_print HFT_SET_print
+#endif
+#endif
+
+#ifdef HFT_SET_atomic_ref
+#undef __cpp_lib_atomic_ref
+#if HFT_SET_atomic_ref != 0
+#define __cpp_lib_atomic_ref HFT_SET_atomic_ref
+#endif
+#endif
