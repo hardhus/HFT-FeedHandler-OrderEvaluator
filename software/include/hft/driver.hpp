@@ -16,8 +16,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include "hft/config.hpp"
+#include "hft/counters.hpp"
 #include "hft/csr.hpp"
 #include "hft/device.hpp"
 #include "hft/error.hpp"
@@ -42,7 +44,8 @@ class Driver {
   Driver(Device& dev, const Config& config, DriverOptions options = {});
 
   // validate(config), the ring memory against the config (4 KiB aligned, 128 << size_log2 bytes),
-  // then the contract's steps. Nothing is written when a check before step 1 fails.
+  // then the contract's steps. Nothing is written when a check before step 1 fails. It is the load
+  // after a reset: it forgets a snapshot request that timed out (the reset dropped it).
   Result<void> load();
 
   [[nodiscard]] const Config& config() const { return config_; }
@@ -50,6 +53,18 @@ class Driver {
   // The count of FEED commits since the ring was set up, as the core stamps it in each entry's
   // cfg_epoch (8 bits, wraps): 1 after a load.
   [[nodiscard]] uint8_t cfg_epoch() const { return epoch_; }
+
+  // The STATS snapshot protocol (core README "Counters and snapshot"; one software owner): read
+  // STATS_SEQ, write STATS_CTRL.snapshot, read STATS_SEQ until it changes (kTimeout after
+  // limits.poll_reads reads, with the value it kept), then every snapshot register in address
+  // order, each 64-bit counter LO then HI. After a timeout the request may still land (a stopped
+  // net clock): the next call first waits for STATS_SEQ to leave the value it kept, then makes its
+  // own request, so two requests are never in flight together.
+  Result<Snapshot> snapshot();
+
+  // RING_WRITTEN, RING_BRESP_ERR and MBOX_DROP, each HI, LO, HI (kTornCounter after
+  // limits.counter_reads rounds).
+  Result<LiveCounts> live_counts();
 
  private:
   Result<void> check_ring_memory();
@@ -60,11 +75,13 @@ class Driver {
   Result<void> load_order(const OrderPathConfig& order);
   Result<void> load_rules(const OrderPathConfig& order);
   Result<void> load_tx(const OrderPathConfig& order);
+  Result<uint32_t> wait_stats_seq(uint32_t from);
 
   Device* dev_;
   Config config_;
   DriverOptions options_;
   uint8_t epoch_ = 0;
+  std::optional<uint32_t> late_seq_;  // STATS_SEQ a timed-out snapshot request left unchanged
 };
 
 }  // namespace hft

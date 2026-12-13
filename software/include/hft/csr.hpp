@@ -224,6 +224,88 @@ inline constexpr LiveCounter64<at(offsetof(hft_csr_t, RING.RING_WRITTEN))> kRing
 inline constexpr LiveCounter64<at(offsetof(hft_csr_t, RING.RING_BRESP_ERR))> kRingBrespErr{};
 inline constexpr LiveCounter64<at(offsetof(hft_csr_t, TX.MBOX_DROP))> kMboxDrop{};
 
+// The STATS snapshot: the request, its count, and every register a snapshot updates (with
+// kTsSnapshot), in address order.
+inline constexpr Reg<at(offsetof(hft_csr_t, STATS.STATS_CTRL)), Access::kWrite> kStatsCtrl{};
+using StatsCtrlSnapshot =
+    Field<HFT_CSR__STATS__STATS_CTRL__SNAPSHOT_bm, HFT_CSR__STATS__STATS_CTRL__SNAPSHOT_bp>;
+inline constexpr Reg<at(offsetof(hft_csr_t, STATS.STATS_SEQ)), Access::kRead> kStatsSeq{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.EXPECTED_SEQ))> kExpectedSeq{};
+inline constexpr Reg<at(offsetof(hft_csr_t, FEED.FEED_STATE)), Access::kRead> kFeedState{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_OK))> kMoldOk{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_HEARTBEAT))> kMoldHeartbeat{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_EOS))> kMoldEos{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_DUP))> kMoldDup{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_DISABLED))> kMoldDisabled{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_OTHER_FEED))> kMoldOtherFeed{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_ABORT))> kMoldAbort{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_RUNT))> kMoldRunt{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_SESSION))> kMoldSession{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_UNSUPPORTED))> kMoldUnsupported{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_MALFORMED))> kMoldMalformed{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_MSGS))> kMoldMsgs{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_DUP_MSGS))> kMoldDupMsgs{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_OVERSIZE_MSGS))> kMoldOversizeMsgs{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_GAP_EVENTS))> kMoldGapEvents{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, FEED.MOLD_GAP_MSGS))> kMoldGapMsgs{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STATS.RX_PKTS))> kRxPkts{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STATS.RX_BYTES))> kRxBytes{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STATS.DROP_DISABLED))> kDropDisabled{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STATS.DROP_FCS))> kDropFcs{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STATS.DROP_MAC))> kDropMac{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STATS.DROP_ETHERTYPE))> kDropEthertype{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STATS.DROP_IP_HDR))> kDropIpHdr{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STATS.DROP_FRAG))> kDropFrag{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STATS.DROP_PROTO))> kDropProto{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STATS.DROP_FILTER))> kDropFilter{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STATS.DROP_LEN))> kDropLen{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, ITCH.ITCH_ORDER))> kItchOrder{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, ITCH.ITCH_TRADE))> kItchTrade{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, ITCH.ITCH_ADMIN))> kItchAdmin{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, ITCH.ITCH_AUCTION))> kItchAuction{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, ITCH.ITCH_UNKNOWN))> kItchUnknown{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, ITCH.ITCH_MALFORMED))> kItchMalformed{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, ITCH.ITCH_OUT))> kItchOut{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, ITCH.ITCH_FILTERED))> kItchFiltered{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, ITCH.ITCH_MASKED))> kItchMasked{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RING.RING_COMMIT_ENTRIES))> kRingCommitEntries{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RING.RING_DROP_PKTS))> kRingDropPkts{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RING.RING_DROP_ENTRIES))> kRingDropEntries{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RING.RING_DROP_ORDERS))> kRingDropOrders{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_ORDER_QUEUED)), Access::kRead>
+    kRingOrderQueued{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RISK.BUDGET)), Access::kRead> kBudget{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.ORDERS_SENT_HW))> kOrdersSentHw{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.ORDERS_SENT_HOST))> kOrdersSentHost{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.RISK_REJECT_KILL))> kRiskRejectKill{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.RISK_REJECT_TX_OFF))> kRiskRejectTxOff{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.RISK_REJECT_INVALID))> kRiskRejectInvalid{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.RISK_REJECT_LOCATE))> kRiskRejectLocate{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.RISK_REJECT_QTY))> kRiskRejectQty{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.RISK_REJECT_NOTIONAL))>
+    kRiskRejectNotional{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.RISK_REJECT_BUDGET))> kRiskRejectBudget{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.RISK_REJECT_RATE))> kRiskRejectRate{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.RISK_REJECT_TX_BUSY))> kRiskRejectTxBusy{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, RISK.RISK_REJECT_RING_FULL))>
+    kRiskRejectRingFull{};
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_ARMED)), Access::kRead> kRuleArmed{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STRATEGY.RULE_FIRED_0))> kRuleFired0{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STRATEGY.RULE_FIRED_1))> kRuleFired1{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STRATEGY.RULE_FIRED_2))> kRuleFired2{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STRATEGY.RULE_FIRED_3))> kRuleFired3{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STRATEGY.RULE_FIRED_4))> kRuleFired4{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STRATEGY.RULE_FIRED_5))> kRuleFired5{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STRATEGY.RULE_FIRED_6))> kRuleFired6{};
+inline constexpr Counter64<at(offsetof(hft_csr_t, STRATEGY.RULE_FIRED_7))> kRuleFired7{};
+using FeedStateSynced =
+    Field<HFT_CSR__FEED__FEED_STATE__SYNCED_bm, HFT_CSR__FEED__FEED_STATE__SYNCED_bp>;
+using FeedStateEos = Field<HFT_CSR__FEED__FEED_STATE__EOS_bm, HFT_CSR__FEED__FEED_STATE__EOS_bp>;
+using RingOrderQueuedCount =
+    Field<HFT_CSR__RING__RING_ORDER_QUEUED__QUEUED_bm, HFT_CSR__RING__RING_ORDER_QUEUED__QUEUED_bp>;
+using RuleArmedBits =
+    Field<HFT_CSR__STRATEGY__RULE_ARMED__ARMED_bm, HFT_CSR__STRATEGY__RULE_ARMED__ARMED_bp>;
+
 // Arrays. A filter is reached by a constant index (a larger one does not compile); the words of
 // TX_TEMPLATE and the two bitmaps are written whole.
 inline constexpr std::size_t kFilterCount = std::extent_v<decltype(hft_csr__NET_t::FILTER)>;

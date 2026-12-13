@@ -14,3 +14,5 @@ def test_cpp_test_plays_every_scenario():
     values = re.search(r"testing::Values\(([^)]*)\)", text)
     assert values, "no testing::Values in driver_replay_test.cpp"
     assert re.findall(r'"(\w+)"', values.group(1)) == list(dv.scenarios())
+    # The counter scenarios are read by name in their own tests.
+    assert sorted(re.findall(r'slurp\("(\w+)"\)', text)) == sorted(dv.counter_scenarios())

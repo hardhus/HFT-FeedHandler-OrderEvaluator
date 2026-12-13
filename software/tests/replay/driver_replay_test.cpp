@@ -1,17 +1,26 @@
 // hft::Driver's load against the contract's whole register sequence (audit/20 S4, decision 5): each
 // scenario firmware/tb/common/driver_vectors.py writes is a configuration (cfg lines) and the
-// sequence ReplayDevice expects; a write out of order, a wrong value or a missing step throws.
+// sequence ReplayDevice expects; a write out of order, a wrong value or a missing step throws. The
+// counter scenario reads the live counters and two snapshots after a load (S5).
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
+#include <ios>
+#include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <variant>
+#include <vector>
 
 #include "config_reader.hpp"
 #include "hft/config.hpp"
+#include "hft/counters.hpp"
+#include "hft/csr.hpp"
 #include "hft/driver.hpp"
 #include "hft/error.hpp"
 #include "replay_device.hpp"
@@ -45,6 +54,170 @@ TEST_P(DriverReplay, LoadsTheWholeContract) {
   EXPECT_EQ(driver.cfg_epoch(), 1);
   EXPECT_TRUE(
       std::ranges::all_of(dev.event_ring_memory(), [](std::byte b) { return b == std::byte{0}; }));
+}
+
+// A snapshot member and its register: the address (of LO for a 64-bit counter) and the value. The
+// list is this test's own, from the csr names, so it checks the driver's.
+struct Member {
+  uint32_t addr;
+  bool wide;
+  uint64_t value;
+};
+
+template <uint32_t Lo>
+Member wide(hft::csr::Counter64<Lo> /*counter*/, uint64_t value) {
+  return {.addr = Lo, .wide = true, .value = value};
+}
+template <class R>
+Member word(R /*reg*/, uint64_t value) {
+  return {.addr = R::kAddr, .wide = false, .value = value};
+}
+
+std::vector<Member> members(const hft::Snapshot& s) {
+  namespace csr = hft::csr;
+  const auto& f = s.feed;
+  const auto& st = s.stats;
+  const auto& i = s.itch;
+  const auto& rg = s.ring;
+  const auto& rk = s.risk;
+  const auto& sg = s.strategy;
+  return {wide(csr::kTsSnapshot, s.ts_snapshot),
+          wide(csr::kExpectedSeq, f.expected_seq),
+          word(csr::kFeedState, (f.synced ? 1U : 0U) | (f.eos ? 2U : 0U)),
+          wide(csr::kMoldOk, f.mold_ok),
+          wide(csr::kMoldHeartbeat, f.mold_heartbeat),
+          wide(csr::kMoldEos, f.mold_eos),
+          wide(csr::kMoldDup, f.mold_dup),
+          wide(csr::kMoldDisabled, f.mold_disabled),
+          wide(csr::kMoldOtherFeed, f.mold_other_feed),
+          wide(csr::kMoldAbort, f.mold_abort),
+          wide(csr::kMoldRunt, f.mold_runt),
+          wide(csr::kMoldSession, f.mold_session),
+          wide(csr::kMoldUnsupported, f.mold_unsupported),
+          wide(csr::kMoldMalformed, f.mold_malformed),
+          wide(csr::kMoldMsgs, f.mold_msgs),
+          wide(csr::kMoldDupMsgs, f.mold_dup_msgs),
+          wide(csr::kMoldOversizeMsgs, f.mold_oversize_msgs),
+          wide(csr::kMoldGapEvents, f.mold_gap_events),
+          wide(csr::kMoldGapMsgs, f.mold_gap_msgs),
+          wide(csr::kRxPkts, st.rx_pkts),
+          wide(csr::kRxBytes, st.rx_bytes),
+          wide(csr::kDropDisabled, st.drop_disabled),
+          wide(csr::kDropFcs, st.drop_fcs),
+          wide(csr::kDropMac, st.drop_mac),
+          wide(csr::kDropEthertype, st.drop_ethertype),
+          wide(csr::kDropIpHdr, st.drop_ip_hdr),
+          wide(csr::kDropFrag, st.drop_frag),
+          wide(csr::kDropProto, st.drop_proto),
+          wide(csr::kDropFilter, st.drop_filter),
+          wide(csr::kDropLen, st.drop_len),
+          wide(csr::kItchOrder, i.order),
+          wide(csr::kItchTrade, i.trade),
+          wide(csr::kItchAdmin, i.admin),
+          wide(csr::kItchAuction, i.auction),
+          wide(csr::kItchUnknown, i.unknown),
+          wide(csr::kItchMalformed, i.malformed),
+          wide(csr::kItchOut, i.out),
+          wide(csr::kItchFiltered, i.filtered),
+          wide(csr::kItchMasked, i.masked),
+          wide(csr::kRingCommitEntries, rg.commit_entries),
+          wide(csr::kRingDropPkts, rg.drop_pkts),
+          wide(csr::kRingDropEntries, rg.drop_entries),
+          wide(csr::kRingDropOrders, rg.drop_orders),
+          word(csr::kRingOrderQueued, rg.order_queued),
+          word(csr::kBudget, rk.budget),
+          wide(csr::kOrdersSentHw, rk.orders_sent_hw),
+          wide(csr::kOrdersSentHost, rk.orders_sent_host),
+          wide(csr::kRiskRejectKill, rk.reject_kill),
+          wide(csr::kRiskRejectTxOff, rk.reject_tx_off),
+          wide(csr::kRiskRejectInvalid, rk.reject_invalid),
+          wide(csr::kRiskRejectLocate, rk.reject_locate),
+          wide(csr::kRiskRejectQty, rk.reject_qty),
+          wide(csr::kRiskRejectNotional, rk.reject_notional),
+          wide(csr::kRiskRejectBudget, rk.reject_budget),
+          wide(csr::kRiskRejectRate, rk.reject_rate),
+          wide(csr::kRiskRejectTxBusy, rk.reject_tx_busy),
+          wide(csr::kRiskRejectRingFull, rk.reject_ring_full),
+          word(csr::kRuleArmed, sg.rule_armed),
+          wide(csr::kRuleFired0, sg.rule_fired[0]),
+          wide(csr::kRuleFired1, sg.rule_fired[1]),
+          wide(csr::kRuleFired2, sg.rule_fired[2]),
+          wide(csr::kRuleFired3, sg.rule_fired[3]),
+          wide(csr::kRuleFired4, sg.rule_fired[4]),
+          wide(csr::kRuleFired5, sg.rule_fired[5]),
+          wide(csr::kRuleFired6, sg.rule_fired[6]),
+          wide(csr::kRuleFired7, sg.rule_fired[7])};
+}
+
+// The script's answers: before the first STATS_CTRL write the last answer of each address (the
+// load and the live counters); after each STATS_CTRL write the snapshot's: the last STATS_SEQ and
+// every other address once.
+struct Answers {
+  std::map<uint32_t, uint32_t> before;
+  struct Snap {
+    uint32_t seq = 0;
+    std::map<uint32_t, uint32_t> regs;
+  };
+  std::vector<Snap> snaps;
+};
+
+Answers answers(const hft::replay::Script& script) {
+  Answers a;
+  for (const auto& step : script.steps) {
+    if (const auto* w = std::get_if<hft::replay::CsrWrite>(&step.action)) {
+      if (w->addr == hft::csr::kStatsCtrl.addr()) a.snaps.emplace_back();
+    } else if (const auto* r = std::get_if<hft::replay::CsrRead>(&step.action)) {
+      if (a.snaps.empty()) {
+        a.before[r->addr] = r->value;
+      } else if (r->addr == hft::csr::kStatsSeq.addr()) {
+        a.snaps.back().seq = r->value;
+      } else if (!a.snaps.back().regs.emplace(r->addr, r->value).second) {
+        throw std::runtime_error("a snapshot register read twice, line " +
+                                 std::to_string(step.line));
+      }
+    }
+  }
+  return a;
+}
+
+uint64_t pair(const std::map<uint32_t, uint32_t>& m, uint32_t lo) {
+  return uint64_t{m.at(lo + 4)} << 32 | m.at(lo);
+}
+
+TEST(DriverCounters, ReadsTheLiveCountersAndTwoSnapshots) {
+  const std::string text = slurp("counters");
+  std::istringstream lines(text);
+  std::istringstream script(text);
+  const hft::Config config = hft::vectors::read_config(hft::vectors::read_lines(lines));
+  std::istringstream again(text);
+  const Answers want = answers(hft::replay::read_script(again));
+  ASSERT_EQ(want.snaps.size(), 2U);
+  hft::ReplayDevice dev(hft::replay::read_script(script));
+  hft::Driver driver(dev, config);
+  ASSERT_TRUE(driver.load().has_value());
+
+  const auto live = driver.live_counts();
+  ASSERT_TRUE(live.has_value()) << hft::to_string(live.error());
+  EXPECT_EQ(live->ring_written, pair(want.before, hft::csr::kRingWritten.kLo));
+  EXPECT_EQ(live->ring_bresp_err, pair(want.before, hft::csr::kRingBrespErr.kLo));
+  EXPECT_EQ(live->mbox_drop, pair(want.before, hft::csr::kMboxDrop.kLo));
+
+  for (const auto& w : want.snaps) {
+    const auto s = driver.snapshot();
+    ASSERT_TRUE(s.has_value()) << hft::to_string(s.error());
+    EXPECT_EQ(s->seq, w.seq);
+    std::set<uint32_t> covered;
+    for (const Member& m : members(*s)) {
+      EXPECT_EQ(m.value, m.wide ? pair(w.regs, m.addr) : w.regs.at(m.addr))
+          << "register at 0x" << std::hex << m.addr;
+      covered.insert(m.addr);
+      if (m.wide) covered.insert(m.addr + 4);
+    }
+    std::set<uint32_t> read;
+    for (const auto& [addr, value] : w.regs) read.insert(addr);
+    EXPECT_EQ(covered, read) << "the test's members and the snapshot registers differ";
+  }
+  dev.verify_done();
 }
 
 // Each name is a scenario of driver_vectors.py; test_driver_vectors.py checks that the two lists

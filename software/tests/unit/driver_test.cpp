@@ -269,6 +269,116 @@ TEST(Driver, GivesUpAfterTheAllowedLoads) {
               Fails(Error::Code::kResetDuringLoad, csr::kResetSeen.addr(), 1));
 }
 
+// The snapshot protocol: no snapshot register is read before STATS_SEQ changed (here after two
+// reads; a change by any amount counts, so 0xFFFFFFFF -> 0 too).
+TEST(Driver, ReadsTheSnapshotOnlyAfterStatsSeqChanged) {
+  Core dev;
+  {
+    const InSequence seq;
+    EXPECT_CALL(dev, csr_read32(csr::kStatsSeq.addr())).WillOnce(Return(0xFFFF'FFFF));
+    EXPECT_CALL(dev, csr_write32(csr::kStatsCtrl.addr(), 1));
+    EXPECT_CALL(dev, csr_read32(csr::kStatsSeq.addr()))
+        .WillOnce(Return(0xFFFF'FFFF))
+        .WillOnce(Return(0xFFFF'FFFF))
+        .WillOnce(Return(0));
+    EXPECT_CALL(dev, csr_read32(csr::kTsSnapshot.kLo)).WillOnce(Return(7));
+  }
+  EXPECT_CALL(dev, csr_read32(csr::kTsSnapshot.kHi)).WillOnce(Return(1));
+  const auto s = Driver(dev, feed_only()).snapshot();
+  ASSERT_TRUE(s.has_value());
+  EXPECT_EQ(s->seq, 0U);
+  EXPECT_EQ(s->ts_snapshot, 0x1'0000'0007U);
+}
+
+TEST(Driver, GivesUpOnAStatsSeqThatNeverChanges) {
+  Core dev;
+  EXPECT_CALL(dev, csr_read32(csr::kStatsSeq.addr())).Times(4).WillRepeatedly(Return(9));
+  EXPECT_CALL(dev, csr_write32(csr::kStatsCtrl.addr(), 1));
+  EXPECT_CALL(dev, csr_read32(csr::kTsSnapshot.kLo)).Times(0);
+  const auto s = Driver(dev, feed_only(), {.limits = {.poll_reads = 3}}).snapshot();
+  ASSERT_FALSE(s.has_value());
+  EXPECT_EQ(s.error(),
+            (Error{.code = Error::Code::kTimeout, .addr = csr::kStatsSeq.addr(), .value = 9}));
+}
+
+// After a timeout the request may still land. The next call waits for it before its own request;
+// if that one times out too, the call after it waits for that one. Once it landed, no waiting.
+TEST(Driver, WaitsForATimedOutSnapshotRequestBeforeTheNext) {
+  Core dev;
+  const auto seq_reads = [&dev](std::initializer_list<uint32_t> values) {
+    auto& e = EXPECT_CALL(dev, csr_read32(csr::kStatsSeq.addr()));
+    for (const uint32_t v : values) e.WillOnce(Return(v));
+  };
+  {
+    const InSequence in;
+    seq_reads({5});  // call 1: times out (1 + 2 reads)
+    EXPECT_CALL(dev, csr_write32(csr::kStatsCtrl.addr(), 1));
+    seq_reads({5, 5});
+    seq_reads({5, 5, 6});  // call 2: still 5, so it waits for the late one first: no request yet
+    EXPECT_CALL(dev, csr_write32(csr::kStatsCtrl.addr(), 1));
+    seq_reads({6, 6});  // its own times out
+    seq_reads({6, 7});  // call 3: waits for that one
+    EXPECT_CALL(dev, csr_write32(csr::kStatsCtrl.addr(), 1));
+    seq_reads({8});
+    EXPECT_CALL(dev, csr_read32(csr::kTsSnapshot.kLo));
+    seq_reads({9});  // call 4: no late request
+    EXPECT_CALL(dev, csr_write32(csr::kStatsCtrl.addr(), 1));
+    seq_reads({10});
+    EXPECT_CALL(dev, csr_read32(csr::kTsSnapshot.kLo));
+  }
+  Driver d(dev, feed_only(), {.limits = {.poll_reads = 2}});
+  const Error timeout{.code = Error::Code::kTimeout, .addr = csr::kStatsSeq.addr(), .value = 5};
+  EXPECT_EQ(d.snapshot().error(), timeout);
+  EXPECT_EQ(d.snapshot().error(), (Error{timeout.code, timeout.addr, 6}));
+  EXPECT_EQ(d.snapshot()->seq, 8U);
+  EXPECT_EQ(d.snapshot()->seq, 10U);
+}
+
+// The late request landed before the next call: that call makes its own request at once.
+TEST(Driver, DoesNotWaitForALateRequestThatLanded) {
+  Core dev;
+  {
+    const InSequence in;
+    EXPECT_CALL(dev, csr_read32(csr::kStatsSeq.addr())).WillOnce(Return(5));
+    EXPECT_CALL(dev, csr_write32(csr::kStatsCtrl.addr(), 1));
+    EXPECT_CALL(dev, csr_read32(csr::kStatsSeq.addr())).Times(2).WillRepeatedly(Return(5));
+    EXPECT_CALL(dev, csr_read32(csr::kStatsSeq.addr())).WillOnce(Return(6));
+    EXPECT_CALL(dev, csr_write32(csr::kStatsCtrl.addr(), 1));
+    EXPECT_CALL(dev, csr_read32(csr::kStatsSeq.addr())).WillOnce(Return(7));
+  }
+  Driver d(dev, feed_only(), {.limits = {.poll_reads = 2}});
+  EXPECT_FALSE(d.snapshot().has_value());
+  EXPECT_EQ(d.snapshot()->seq, 7U);
+}
+
+// A load comes after a reset, which drops the request: it is not waited for.
+TEST(Driver, ForgetsALateRequestAtALoad) {
+  Core dev;
+  ON_CALL(dev, csr_read32(csr::kStatsSeq.addr())).WillByDefault(Return(5));
+  Driver d(dev, feed_only(), {.limits = {.poll_reads = 2}});
+  EXPECT_FALSE(d.snapshot().has_value());
+  ASSERT_TRUE(d.load().has_value());
+  {
+    const InSequence in;
+    EXPECT_CALL(dev, csr_read32(csr::kStatsSeq.addr())).WillOnce(Return(5));
+    EXPECT_CALL(dev, csr_write32(csr::kStatsCtrl.addr(), 1));
+    EXPECT_CALL(dev, csr_read32(csr::kStatsSeq.addr())).WillOnce(Return(6));
+  }
+  EXPECT_EQ(d.snapshot()->seq, 6U);
+}
+
+// A torn live counter ends the read with its error; the counters after it are not read.
+TEST(Driver, StopsAtATornLiveCounter) {
+  Core dev;
+  uint32_t hi = 0;
+  EXPECT_CALL(dev, csr_read32(csr::kRingBrespErr.kHi)).WillRepeatedly([&hi] { return ++hi; });
+  EXPECT_CALL(dev, csr_read32(csr::kMboxDrop.kHi)).Times(0);
+  const auto c = Driver(dev, feed_only(), {.limits = {.counter_reads = 2}}).live_counts();
+  ASSERT_FALSE(c.has_value());
+  EXPECT_EQ(c.error(),
+            (Error{.code = Error::Code::kTornCounter, .addr = csr::kRingBrespErr.kLo, .value = 4}));
+}
+
 // Checks before step 1: nothing reaches the device.
 TEST(Driver, RefusesABadConfigOrRingMemoryBeforeAnyAccess) {
   {

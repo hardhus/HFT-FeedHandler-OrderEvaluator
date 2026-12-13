@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "hft/config.hpp"
+#include "hft/counters.hpp"
 #include "hft/csr.hpp"
 #include "hft/device.hpp"
 #include "hft/error.hpp"
@@ -53,6 +54,7 @@ Driver::Driver(Device& dev, const Config& config, DriverOptions options)
 Result<void> Driver::load() {
   if (auto r = validate(config_); !r) return r;
   if (auto r = check_ring_memory(); !r) return r;
+  late_seq_.reset();  // a reset drops every request in flight
   const unsigned attempts = std::max(options_.load_attempts, 1U);
   for (unsigned i = 0; i < attempts; ++i) {
     if (auto r = load_once(); !r) return r;
@@ -227,6 +229,120 @@ Result<void> Driver::load_tx(const OrderPathConfig& order) {
   }
   csr::write(dev, csr::kTxCtrl, csr::TxCtrlTxEn::put(1));
   return {};
+}
+
+Result<uint32_t> Driver::wait_stats_seq(uint32_t from) {
+  Device& dev = *dev_;
+  uint32_t seq = from;
+  for (unsigned i = 0; seq == from && (i < options_.limits.poll_reads || i == 0); ++i)
+    seq = csr::read(dev, csr::kStatsSeq);
+  if (seq == from)
+    return std::unexpected(
+        Error{.code = Error::Code::kTimeout, .addr = csr::kStatsSeq.addr(), .value = seq});
+  return seq;
+}
+
+Result<Snapshot> Driver::snapshot() {
+  Device& dev = *dev_;
+  uint32_t before = csr::read(dev, csr::kStatsSeq);
+  // A request that timed out and has not landed yet: wait for it, so that no other request is in
+  // flight when this one is made (it would land before this one's snapshot is taken, or while this
+  // one's registers are read). Still not landed: the same timeout, and it is still waited for.
+  if (late_seq_ == before) {
+    const auto landed = wait_stats_seq(before);
+    if (!landed) return std::unexpected(landed.error());
+    before = *landed;
+  }
+  csr::write(dev, csr::kStatsCtrl, csr::StatsCtrlSnapshot::put(1));
+  const auto seq = wait_stats_seq(before);
+  late_seq_ = seq ? std::nullopt : std::optional<uint32_t>(before);
+  if (!seq) return std::unexpected(seq.error());
+
+  Snapshot s;
+  s.seq = *seq;
+  s.ts_snapshot = csr::read(dev, csr::kTsSnapshot);
+  s.feed.expected_seq = csr::read(dev, csr::kExpectedSeq);
+  const uint32_t state = csr::read(dev, csr::kFeedState);
+  s.feed.synced = csr::FeedStateSynced::get(state) != 0;
+  s.feed.eos = csr::FeedStateEos::get(state) != 0;
+  s.feed.mold_ok = csr::read(dev, csr::kMoldOk);
+  s.feed.mold_heartbeat = csr::read(dev, csr::kMoldHeartbeat);
+  s.feed.mold_eos = csr::read(dev, csr::kMoldEos);
+  s.feed.mold_dup = csr::read(dev, csr::kMoldDup);
+  s.feed.mold_disabled = csr::read(dev, csr::kMoldDisabled);
+  s.feed.mold_other_feed = csr::read(dev, csr::kMoldOtherFeed);
+  s.feed.mold_abort = csr::read(dev, csr::kMoldAbort);
+  s.feed.mold_runt = csr::read(dev, csr::kMoldRunt);
+  s.feed.mold_session = csr::read(dev, csr::kMoldSession);
+  s.feed.mold_unsupported = csr::read(dev, csr::kMoldUnsupported);
+  s.feed.mold_malformed = csr::read(dev, csr::kMoldMalformed);
+  s.feed.mold_msgs = csr::read(dev, csr::kMoldMsgs);
+  s.feed.mold_dup_msgs = csr::read(dev, csr::kMoldDupMsgs);
+  s.feed.mold_oversize_msgs = csr::read(dev, csr::kMoldOversizeMsgs);
+  s.feed.mold_gap_events = csr::read(dev, csr::kMoldGapEvents);
+  s.feed.mold_gap_msgs = csr::read(dev, csr::kMoldGapMsgs);
+  s.stats.rx_pkts = csr::read(dev, csr::kRxPkts);
+  s.stats.rx_bytes = csr::read(dev, csr::kRxBytes);
+  s.stats.drop_disabled = csr::read(dev, csr::kDropDisabled);
+  s.stats.drop_fcs = csr::read(dev, csr::kDropFcs);
+  s.stats.drop_mac = csr::read(dev, csr::kDropMac);
+  s.stats.drop_ethertype = csr::read(dev, csr::kDropEthertype);
+  s.stats.drop_ip_hdr = csr::read(dev, csr::kDropIpHdr);
+  s.stats.drop_frag = csr::read(dev, csr::kDropFrag);
+  s.stats.drop_proto = csr::read(dev, csr::kDropProto);
+  s.stats.drop_filter = csr::read(dev, csr::kDropFilter);
+  s.stats.drop_len = csr::read(dev, csr::kDropLen);
+  s.itch.order = csr::read(dev, csr::kItchOrder);
+  s.itch.trade = csr::read(dev, csr::kItchTrade);
+  s.itch.admin = csr::read(dev, csr::kItchAdmin);
+  s.itch.auction = csr::read(dev, csr::kItchAuction);
+  s.itch.unknown = csr::read(dev, csr::kItchUnknown);
+  s.itch.malformed = csr::read(dev, csr::kItchMalformed);
+  s.itch.out = csr::read(dev, csr::kItchOut);
+  s.itch.filtered = csr::read(dev, csr::kItchFiltered);
+  s.itch.masked = csr::read(dev, csr::kItchMasked);
+  s.ring.commit_entries = csr::read(dev, csr::kRingCommitEntries);
+  s.ring.drop_pkts = csr::read(dev, csr::kRingDropPkts);
+  s.ring.drop_entries = csr::read(dev, csr::kRingDropEntries);
+  s.ring.drop_orders = csr::read(dev, csr::kRingDropOrders);
+  s.ring.order_queued =
+      static_cast<uint8_t>(csr::RingOrderQueuedCount::get(csr::read(dev, csr::kRingOrderQueued)));
+  s.risk.budget = csr::read(dev, csr::kBudget);
+  s.risk.orders_sent_hw = csr::read(dev, csr::kOrdersSentHw);
+  s.risk.orders_sent_host = csr::read(dev, csr::kOrdersSentHost);
+  s.risk.reject_kill = csr::read(dev, csr::kRiskRejectKill);
+  s.risk.reject_tx_off = csr::read(dev, csr::kRiskRejectTxOff);
+  s.risk.reject_invalid = csr::read(dev, csr::kRiskRejectInvalid);
+  s.risk.reject_locate = csr::read(dev, csr::kRiskRejectLocate);
+  s.risk.reject_qty = csr::read(dev, csr::kRiskRejectQty);
+  s.risk.reject_notional = csr::read(dev, csr::kRiskRejectNotional);
+  s.risk.reject_budget = csr::read(dev, csr::kRiskRejectBudget);
+  s.risk.reject_rate = csr::read(dev, csr::kRiskRejectRate);
+  s.risk.reject_tx_busy = csr::read(dev, csr::kRiskRejectTxBusy);
+  s.risk.reject_ring_full = csr::read(dev, csr::kRiskRejectRingFull);
+  s.strategy.rule_armed =
+      static_cast<uint8_t>(csr::RuleArmedBits::get(csr::read(dev, csr::kRuleArmed)));
+  s.strategy.rule_fired[0] = csr::read(dev, csr::kRuleFired0);
+  s.strategy.rule_fired[1] = csr::read(dev, csr::kRuleFired1);
+  s.strategy.rule_fired[2] = csr::read(dev, csr::kRuleFired2);
+  s.strategy.rule_fired[3] = csr::read(dev, csr::kRuleFired3);
+  s.strategy.rule_fired[4] = csr::read(dev, csr::kRuleFired4);
+  s.strategy.rule_fired[5] = csr::read(dev, csr::kRuleFired5);
+  s.strategy.rule_fired[6] = csr::read(dev, csr::kRuleFired6);
+  s.strategy.rule_fired[7] = csr::read(dev, csr::kRuleFired7);
+  return s;
+}
+
+Result<LiveCounts> Driver::live_counts() {
+  Device& dev = *dev_;
+  const auto written = csr::read(dev, csr::kRingWritten, options_.limits);
+  if (!written) return std::unexpected(written.error());
+  const auto bresp_err = csr::read(dev, csr::kRingBrespErr, options_.limits);
+  if (!bresp_err) return std::unexpected(bresp_err.error());
+  const auto mbox_drop = csr::read(dev, csr::kMboxDrop, options_.limits);
+  if (!mbox_drop) return std::unexpected(mbox_drop.error());
+  return LiveCounts{
+      .ring_written = *written, .ring_bresp_err = *bresp_err, .mbox_drop = *mbox_drop};
 }
 
 }  // namespace hft
