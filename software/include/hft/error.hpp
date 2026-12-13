@@ -16,6 +16,13 @@ struct Error {
     kTimeout,      // a register never read the value waited for (addr, the last value read)
     kTornCounter,  // a live 64-bit counter's two HI reads kept differing (addr of LO, the last HI)
     kBadConfig,    // a Config value the register cannot take (addr of the register, the value)
+    kBadId,        // ID is not the core's (addr of ID, the value read; 0xFFFFFFFF: no device)
+    kBadVersion,   // VERSION's major differs or its minor is too old (addr of VERSION, the value)
+    kRingEnableRefused,  // RING_STATUS.enable_err after the enable (addr of RING_STATUS, the value)
+    kRuleRefused,  // RULE_STATUS shows the committed rule's error (addr of RULE_STATUS, the rule)
+    kTxRefused,    // TX_COMMIT not taken: cfg_valid 0 or cfg_refused (addr of TX_STATUS, the value)
+    kUserrefIgnored,   // TX_STATUS.userref_ignored after TX_USERREF_NEXT (addr of TX_STATUS, value)
+    kResetDuringLoad,  // RESET_SEEN read 1 after every allowed load (addr of RESET_SEEN, 1)
   };
 
   Code code;

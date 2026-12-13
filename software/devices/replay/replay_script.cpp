@@ -108,6 +108,8 @@ class Reader {
     } else if (c == "expect_ring") {
       want_args(l, 1);
       script_.expect_ring.push_back(entry(l.words[1]));
+    } else if (c == "cfg") {
+      // The driver's configuration (vectors::read_config); nothing for the device.
     } else if (c == "end") {
       want_args(l, 0);
       ended_ = true;

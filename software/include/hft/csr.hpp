@@ -10,6 +10,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
+#include <type_traits>
 
 #include "gen/hft_csr.h"
 #include "hft/device.hpp"
@@ -27,9 +29,9 @@ struct Reg {
 };
 
 template <class R>
-concept Readable = R::kAccess != Access::kWrite;
+concept Readable = requires { R::kAddr; } && R::kAccess != Access::kWrite;
 template <class R>
-concept Writable = R::kAccess != Access::kRead;
+concept Writable = requires { R::kAddr; } && R::kAccess != Access::kRead;
 
 // A field of a register, from the generated mask (_bm) and bit position (_bp).
 template <uint32_t Mask, unsigned Pos>
@@ -57,19 +59,60 @@ struct LiveCounter64 {
 
 constexpr uint32_t at(std::size_t offset) { return static_cast<uint32_t>(offset); }
 
+// N 32-bit words 4 bytes apart (a register array, a memory), written whole: no index can leave it.
+template <uint32_t Base, std::size_t N, Access A>
+struct Array {
+  static constexpr uint32_t kBase = Base;
+  static constexpr std::size_t kSize = N;
+  static constexpr Access kAccess = A;
+};
+
 // GLOBAL
 inline constexpr Reg<at(offsetof(hft_csr_t, GLOBAL.ID)), Access::kRead> kId{};
 inline constexpr Reg<at(offsetof(hft_csr_t, GLOBAL.VERSION)), Access::kRead> kVersion{};
 inline constexpr Reg<at(offsetof(hft_csr_t, GLOBAL.RESET_SEEN)), Access::kReadWrite> kResetSeen{};
-inline constexpr Counter64<at(offsetof(hft_csr_t, GLOBAL.TS_SNAPSHOT))> kTsSnapshot{};
+using ResetSeen = Field<HFT_CSR__GLOBAL__RESET_SEEN__SEEN_bm, HFT_CSR__GLOBAL__RESET_SEEN__SEEN_bp>;
 
 // NET
+inline constexpr Reg<at(offsetof(hft_csr_t, NET.NET_CTRL)), Access::kReadWrite> kNetCtrl{};
+inline constexpr Reg<at(offsetof(hft_csr_t, NET.LOCAL_MAC_LO)), Access::kReadWrite> kLocalMacLo{};
+inline constexpr Reg<at(offsetof(hft_csr_t, NET.LOCAL_MAC_HI)), Access::kReadWrite> kLocalMacHi{};
 inline constexpr Reg<at(offsetof(hft_csr_t, NET.NET_COMMIT)), Access::kWrite> kNetCommit{};
 inline constexpr Reg<at(offsetof(hft_csr_t, NET.NET_STATUS)), Access::kRead> kNetStatus{};
+using NetCtrlRxEn = Field<HFT_CSR__NET__NET_CTRL__RX_EN_bm, HFT_CSR__NET__NET_CTRL__RX_EN_bp>;
+using NetCtrlAcceptBcast =
+    Field<HFT_CSR__NET__NET_CTRL__ACCEPT_BCAST_bm, HFT_CSR__NET__NET_CTRL__ACCEPT_BCAST_bp>;
+using LocalMacHi = Field<HFT_CSR__NET__LOCAL_MAC_HI__MAC_bm, HFT_CSR__NET__LOCAL_MAC_HI__MAC_bp>;
 using NetCommitBusy =
     Field<HFT_CSR__NET__NET_STATUS__COMMIT_BUSY_bm, HFT_CSR__NET__NET_STATUS__COMMIT_BUSY_bp>;
-inline constexpr Reg<at(offsetof(hft_csr_t, NET.LOCAL_MAC_HI)), Access::kReadWrite> kLocalMacHi{};
-using LocalMacHi = Field<HFT_CSR__NET__LOCAL_MAC_HI__MAC_bm, HFT_CSR__NET__LOCAL_MAC_HI__MAC_bp>;
+using FilterPort =
+    Field<HFT_CSR__NET__FILTER__PORT_EN__PORT_bm, HFT_CSR__NET__FILTER__PORT_EN__PORT_bp>;
+using FilterEn = Field<HFT_CSR__NET__FILTER__PORT_EN__EN_bm, HFT_CSR__NET__FILTER__PORT_EN__EN_bp>;
+
+// FEED
+inline constexpr Reg<at(offsetof(hft_csr_t, FEED.FEED_CTRL)), Access::kReadWrite> kFeedCtrl{};
+inline constexpr Reg<at(offsetof(hft_csr_t, FEED.SESSION_0)), Access::kReadWrite> kSession0{};
+inline constexpr Reg<at(offsetof(hft_csr_t, FEED.SESSION_1)), Access::kReadWrite> kSession1{};
+inline constexpr Reg<at(offsetof(hft_csr_t, FEED.SESSION_2)), Access::kReadWrite> kSession2{};
+inline constexpr Reg<at(offsetof(hft_csr_t, FEED.RESYNC_SEQ_LO)), Access::kReadWrite>
+    kResyncSeqLo{};
+inline constexpr Reg<at(offsetof(hft_csr_t, FEED.RESYNC_SEQ_HI)), Access::kReadWrite>
+    kResyncSeqHi{};
+inline constexpr Reg<at(offsetof(hft_csr_t, FEED.FEED_COMMIT)), Access::kWrite> kFeedCommit{};
+inline constexpr Reg<at(offsetof(hft_csr_t, FEED.FEED_STATUS)), Access::kRead> kFeedStatus{};
+using FeedCtrlEnable =
+    Field<HFT_CSR__FEED__FEED_CTRL__ENABLE_bm, HFT_CSR__FEED__FEED_CTRL__ENABLE_bp>;
+using FeedCtrlSessionCheck =
+    Field<HFT_CSR__FEED__FEED_CTRL__SESSION_CHECK_bm, HFT_CSR__FEED__FEED_CTRL__SESSION_CHECK_bp>;
+using FeedCtrlResyncLearn =
+    Field<HFT_CSR__FEED__FEED_CTRL__RESYNC_LEARN_bm, HFT_CSR__FEED__FEED_CTRL__RESYNC_LEARN_bp>;
+using FeedCtrlFilterMask =
+    Field<HFT_CSR__FEED__FEED_CTRL__FILTER_MASK_bm, HFT_CSR__FEED__FEED_CTRL__FILTER_MASK_bp>;
+using Session2Bytes = Field<HFT_CSR__FEED__SESSION_2__BYTES_bm, HFT_CSR__FEED__SESSION_2__BYTES_bp>;
+using FeedCommitCommit =
+    Field<HFT_CSR__FEED__FEED_COMMIT__COMMIT_bm, HFT_CSR__FEED__FEED_COMMIT__COMMIT_bp>;
+using FeedCommitBusy =
+    Field<HFT_CSR__FEED__FEED_STATUS__COMMIT_BUSY_bm, HFT_CSR__FEED__FEED_STATUS__COMMIT_BUSY_bp>;
 
 // ITCH
 inline constexpr Reg<at(offsetof(hft_csr_t, ITCH.ITCH_CTRL)), Access::kReadWrite> kItchCtrl{};
@@ -79,24 +122,125 @@ using ItchClassFilter =
     Field<HFT_CSR__ITCH__ITCH_CTRL__CLASS_FILTER_bm, HFT_CSR__ITCH__ITCH_CTRL__CLASS_FILTER_bp>;
 
 // RING
+inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_CTRL)), Access::kReadWrite> kRingCtrl{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_BASE_LO)), Access::kReadWrite> kRingBaseLo{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_BASE_HI)), Access::kReadWrite> kRingBaseHi{};
 inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_SIZE_LOG2)), Access::kReadWrite>
     kRingSizeLog2{};
-inline constexpr LiveCounter64<at(offsetof(hft_csr_t, RING.RING_WRITTEN))> kRingWritten{};
-inline constexpr LiveCounter64<at(offsetof(hft_csr_t, RING.RING_BRESP_ERR))> kRingBrespErr{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RING.CONS_IDX)), Access::kReadWrite> kConsIdx{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_STATUS)), Access::kRead> kRingStatus{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_BUSY)), Access::kRead> kRingBusy{};
+using RingCtrlEnable =
+    Field<HFT_CSR__RING__RING_CTRL__ENABLE_bm, HFT_CSR__RING__RING_CTRL__ENABLE_bp>;
+using RingBaseLo =
+    Field<HFT_CSR__RING__RING_BASE_LO__BASE_bm, HFT_CSR__RING__RING_BASE_LO__BASE_bp>;
+using RingStatusEnableErr =
+    Field<HFT_CSR__RING__RING_STATUS__ENABLE_ERR_bm, HFT_CSR__RING__RING_STATUS__ENABLE_ERR_bp>;
+using RingBusy = Field<HFT_CSR__RING__RING_BUSY__BUSY_bm, HFT_CSR__RING__RING_BUSY__BUSY_bp>;
+
+// RISK
+inline constexpr Reg<at(offsetof(hft_csr_t, RISK.MAX_QTY)), Access::kReadWrite> kMaxQty{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RISK.MAX_NOTIONAL_LO)), Access::kReadWrite>
+    kMaxNotionalLo{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RISK.MAX_NOTIONAL_HI)), Access::kReadWrite>
+    kMaxNotionalHi{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RISK.RATE_REFILL)), Access::kReadWrite> kRateRefill{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RISK.RATE_PERIOD)), Access::kReadWrite> kRatePeriod{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RISK.RATE_BURST)), Access::kReadWrite> kRateBurst{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RISK.RISK_COMMIT)), Access::kWrite> kRiskCommit{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RISK.RISK_CTRL)), Access::kReadWrite> kRiskCtrl{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RISK.BUDGET_ADD)), Access::kWrite> kBudgetAdd{};
+using RiskCommit =
+    Field<HFT_CSR__RISK__RISK_COMMIT__COMMIT_bm, HFT_CSR__RISK__RISK_COMMIT__COMMIT_bp>;
+using RiskCtrlKill = Field<HFT_CSR__RISK__RISK_CTRL__KILL_bm, HFT_CSR__RISK__RISK_CTRL__KILL_bp>;
 
 // STRATEGY
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_SEL)), Access::kReadWrite> kRuleSel{};
 inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_CTRL)), Access::kReadWrite> kRuleCtrl{};
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_LOCATE)), Access::kReadWrite>
+    kRuleLocate{};
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_THRESHOLD)), Access::kReadWrite>
+    kRuleThreshold{};
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_MIN_SHARES)), Access::kReadWrite>
+    kRuleMinShares{};
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_QTY)), Access::kReadWrite> kRuleQty{};
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_OFFSET)), Access::kReadWrite>
+    kRuleOffset{};
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_COMMIT)), Access::kWrite> kRuleCommit{};
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_ARM)), Access::kWrite> kRuleArm{};
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_STATUS)), Access::kRead> kRuleStatus{};
+using RuleSelIdx = Field<HFT_CSR__STRATEGY__RULE_SEL__IDX_bm, HFT_CSR__STRATEGY__RULE_SEL__IDX_bp>;
+using RuleEnable =
+    Field<HFT_CSR__STRATEGY__RULE_CTRL__ENABLE_bm, HFT_CSR__STRATEGY__RULE_CTRL__ENABLE_bp>;
 using RuleMsgMask =
     Field<HFT_CSR__STRATEGY__RULE_CTRL__MSG_MASK_bm, HFT_CSR__STRATEGY__RULE_CTRL__MSG_MASK_bp>;
 using RuleSideMatch =
     Field<HFT_CSR__STRATEGY__RULE_CTRL__SIDE_MATCH_bm, HFT_CSR__STRATEGY__RULE_CTRL__SIDE_MATCH_bp>;
+using RulePriceGe =
+    Field<HFT_CSR__STRATEGY__RULE_CTRL__PRICE_GE_bm, HFT_CSR__STRATEGY__RULE_CTRL__PRICE_GE_bp>;
 using RuleActionSide = Field<HFT_CSR__STRATEGY__RULE_CTRL__ACTION_SIDE_bm,
                              HFT_CSR__STRATEGY__RULE_CTRL__ACTION_SIDE_bp>;
-using RuleSelIdx = Field<HFT_CSR__STRATEGY__RULE_SEL__IDX_bm, HFT_CSR__STRATEGY__RULE_SEL__IDX_bp>;
+using RuleQtyMin =
+    Field<HFT_CSR__STRATEGY__RULE_CTRL__QTY_MIN_bm, HFT_CSR__STRATEGY__RULE_CTRL__QTY_MIN_bp>;
+using RulePriceMode = Field<HFT_CSR__STRATEGY__RULE_CTRL__PRICE_THRESHOLD_MODE_bm,
+                            HFT_CSR__STRATEGY__RULE_CTRL__PRICE_THRESHOLD_MODE_bp>;
+using RuleTif = Field<HFT_CSR__STRATEGY__RULE_CTRL__TIF_bm, HFT_CSR__STRATEGY__RULE_CTRL__TIF_bp>;
+using RuleCommit =
+    Field<HFT_CSR__STRATEGY__RULE_COMMIT__COMMIT_bm, HFT_CSR__STRATEGY__RULE_COMMIT__COMMIT_bp>;
+using RuleArmMask =
+    Field<HFT_CSR__STRATEGY__RULE_ARM__MASK_bm, HFT_CSR__STRATEGY__RULE_ARM__MASK_bp>;
+using RuleStatusError =
+    Field<HFT_CSR__STRATEGY__RULE_STATUS__ERROR_bm, HFT_CSR__STRATEGY__RULE_STATUS__ERROR_bp>;
 
 // TX
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_CTRL)), Access::kReadWrite> kTxCtrl{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_OUCH)), Access::kReadWrite> kTxOuch{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_COMMIT)), Access::kWrite> kTxCommit{};
 inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_USERREF_NEXT)), Access::kWrite> kTxUserrefNext{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_STATUS)), Access::kRead> kTxStatus{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_TEMPLATE_TAIL)), Access::kReadWrite>
+    kTxTemplateTail{};
+using TxCtrlTxEn = Field<HFT_CSR__TX__TX_CTRL__TX_EN_bm, HFT_CSR__TX__TX_CTRL__TX_EN_bp>;
+using TxOuchDisplay = Field<HFT_CSR__TX__TX_OUCH__DISPLAY_bm, HFT_CSR__TX__TX_OUCH__DISPLAY_bp>;
+using TxOuchCapacity = Field<HFT_CSR__TX__TX_OUCH__CAPACITY_bm, HFT_CSR__TX__TX_OUCH__CAPACITY_bp>;
+using TxOuchIse = Field<HFT_CSR__TX__TX_OUCH__ISE_bm, HFT_CSR__TX__TX_OUCH__ISE_bp>;
+using TxOuchCrossType =
+    Field<HFT_CSR__TX__TX_OUCH__CROSS_TYPE_bm, HFT_CSR__TX__TX_OUCH__CROSS_TYPE_bp>;
+using TxCommit = Field<HFT_CSR__TX__TX_COMMIT__COMMIT_bm, HFT_CSR__TX__TX_COMMIT__COMMIT_bp>;
+using TxCfgValid =
+    Field<HFT_CSR__TX__TX_STATUS__CFG_VALID_bm, HFT_CSR__TX__TX_STATUS__CFG_VALID_bp>;
+using TxCfgRefused =
+    Field<HFT_CSR__TX__TX_STATUS__CFG_REFUSED_bm, HFT_CSR__TX__TX_STATUS__CFG_REFUSED_bp>;
+using TxUserrefIgnored =
+    Field<HFT_CSR__TX__TX_STATUS__USERREF_IGNORED_bm, HFT_CSR__TX__TX_STATUS__USERREF_IGNORED_bp>;
+using TxTemplateTail =
+    Field<HFT_CSR__TX__TX_TEMPLATE_TAIL__BYTES_bm, HFT_CSR__TX__TX_TEMPLATE_TAIL__BYTES_bp>;
+
+// Counters
+inline constexpr Counter64<at(offsetof(hft_csr_t, GLOBAL.TS_SNAPSHOT))> kTsSnapshot{};
+inline constexpr LiveCounter64<at(offsetof(hft_csr_t, RING.RING_WRITTEN))> kRingWritten{};
+inline constexpr LiveCounter64<at(offsetof(hft_csr_t, RING.RING_BRESP_ERR))> kRingBrespErr{};
 inline constexpr LiveCounter64<at(offsetof(hft_csr_t, TX.MBOX_DROP))> kMboxDrop{};
+
+// Arrays. A filter is reached by a constant index (a larger one does not compile); the words of
+// TX_TEMPLATE and the two bitmaps are written whole.
+inline constexpr std::size_t kFilterCount = std::extent_v<decltype(hft_csr__NET_t::FILTER)>;
+template <std::size_t I>
+  requires(I < kFilterCount)
+inline constexpr Reg<at(offsetof(hft_csr_t, NET.FILTER[I].IP)), Access::kReadWrite> kFilterIp{};
+template <std::size_t I>
+  requires(I < kFilterCount)
+inline constexpr Reg<at(offsetof(hft_csr_t, NET.FILTER[I].PORT_EN)), Access::kReadWrite>
+    kFilterPortEn{};
+inline constexpr Array<at(offsetof(hft_csr_t, TX.TX_TEMPLATE)),
+                       std::extent_v<decltype(hft_csr__TX_t::TX_TEMPLATE)>, Access::kReadWrite>
+    kTxTemplate{};
+inline constexpr Array<at(offsetof(hft_csr_t, SYMBOL.mem)),
+                       std::extent_v<decltype(hft_csr__SYMBOL_t::mem)>, Access::kReadWrite>
+    kSymbol{};
+inline constexpr Array<at(offsetof(hft_csr_t, LOCATE_ALLOW.mem)),
+                       std::extent_v<decltype(hft_csr__LOCATE_ALLOW_t::mem)>, Access::kReadWrite>
+    kLocateAllow{};
 
 // How long the library waits: reads, not time (a simulated device advances with each read, a real
 // one with the clock; audit/20 decision 7). Both are at least 1.
@@ -108,6 +252,14 @@ struct Limits {
 template <Writable R>
 void write(Device& dev, R /*reg*/, uint32_t value) {
   dev.csr_write32(R::kAddr, value);
+}
+
+template <uint32_t Base, std::size_t N, Access A>
+  requires(A != Access::kRead)
+void write(Device& dev, Array<Base, N, A> /*array*/,
+           std::type_identity_t<std::span<const uint32_t, N>> words) {
+  for (std::size_t i = 0; i < N; ++i)
+    dev.csr_write32(Base + static_cast<uint32_t>(4 * i), words[i]);
 }
 
 template <Readable R>

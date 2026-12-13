@@ -1,0 +1,287 @@
+// hft::Driver's error paths and the rules a whole-sequence replay cannot show (audit/20 S4,
+// decision 5): one register answers differently and the test checks what the driver does next. The
+// device answers every other read as a core after reset would during a good load.
+#include "hft/driver.hpp"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <ios>
+#include <span>
+#include <vector>
+
+#include "hft/config.hpp"
+#include "hft/csr.hpp"
+#include "hft/error.hpp"
+#include "mock_device.hpp"
+
+namespace {
+
+using hft::Config;
+using hft::Driver;
+using hft::Error;
+using testing::_;
+using testing::AnyNumber;
+using testing::InSequence;
+using testing::NiceMock;
+using testing::Return;
+namespace csr = hft::csr;
+
+constexpr uint8_t kLog2 = 4;
+constexpr std::byte kStale{0x81};
+
+// A core that loads: every read answered as in a good load, every write taken.
+class Core : public NiceMock<hft::MockDevice> {
+ public:
+  Core() : memory_(hft::kRingEntryBytes << kLog2, kStale) {
+    ON_CALL(*this, csr_read32(_)).WillByDefault(Return(0));
+    ON_CALL(*this, csr_read32(csr::kId.addr())).WillByDefault(Return(hft::kCoreId));
+    ON_CALL(*this, csr_read32(csr::kVersion.addr())).WillByDefault(Return(0x0005'0005));
+    ON_CALL(*this, csr_read32(csr::kTxStatus.addr())).WillByDefault(Return(1));  // cfg_valid
+    ON_CALL(*this, event_ring_memory()).WillByDefault([this] { return std::span(memory_); });
+    ON_CALL(*this, ring_iova()).WillByDefault(Return(0x1'0000'1000));
+    // Any access a test does not name is taken (its expectations come later and take precedence).
+    EXPECT_CALL(*this, csr_read32(_)).Times(AnyNumber());
+    EXPECT_CALL(*this, csr_write32(_, _)).Times(AnyNumber());
+  }
+  std::vector<std::byte> memory_;
+};
+
+Config config(std::initializer_list<unsigned> rules = {0}) {
+  Config c;
+  c.ring.size_log2 = kLog2;
+  hft::OrderPathConfig& o = c.order.emplace();
+  o.userref_next = 1;
+  for (const unsigned n : rules) o.rules.at(n) = hft::Rule{.locate = 5, .qty = 1};
+  return c;
+}
+
+Config feed_only() {
+  Config c = config();
+  c.order.reset();
+  return c;
+}
+
+testing::Matcher<hft::Result<void>> Fails(Error::Code code, uint32_t addr, uint32_t value) {
+  return testing::Property(&hft::Result<void>::error,
+                           Error{.code = code, .addr = addr, .value = value});
+}
+
+TEST(Driver, LoadsAndReleasesKillLast) {
+  Core dev;
+  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), _)).Times(0);  // no other kill write
+  {
+    const InSequence seq;
+    EXPECT_CALL(dev, csr_write32(csr::kTxCtrl.addr(), 1));
+    EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 0));
+    EXPECT_CALL(dev, csr_read32(csr::kResetSeen.addr())).WillOnce(Return(0));
+  }
+  Driver d(dev, config());
+  EXPECT_TRUE(d.load().has_value());
+  EXPECT_EQ(d.cfg_epoch(), 1);
+}
+
+TEST(Driver, WithoutAnOrderPathKillStaysOn) {
+  Core dev;
+  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), _)).Times(0);
+  EXPECT_CALL(dev, csr_write32(csr::kTxCtrl.addr(), _)).Times(0);
+  EXPECT_CALL(dev, csr_write32(csr::kRuleSel.addr(), _)).Times(0);
+  EXPECT_CALL(dev, csr_write32(csr::kTxUserrefNext.addr(), _)).Times(0);
+  Driver d(dev, feed_only());
+  EXPECT_TRUE(d.load().has_value());
+}
+
+// 0xFFFFFFFF is what a vanished PCIe device reads; nothing is written to it.
+TEST(Driver, RefusesAnotherIdBeforeAnyWrite) {
+  Core dev;
+  ON_CALL(dev, csr_read32(csr::kId.addr())).WillByDefault(Return(0xFFFF'FFFF));
+  EXPECT_CALL(dev, csr_write32(_, _)).Times(0);
+  Driver d(dev, config());
+  EXPECT_THAT(d.load(), Fails(Error::Code::kBadId, csr::kId.addr(), 0xFFFF'FFFF));
+}
+
+// Major 5 and minor 5 or later (a minor step only adds registers).
+TEST(Driver, TakesALaterMinorOnly) {
+  for (const uint32_t v : {0x0005'0006U, 0x0005'FFFFU}) {
+    Core dev;
+    ON_CALL(dev, csr_read32(csr::kVersion.addr())).WillByDefault(Return(v));
+    Driver d(dev, config());
+    EXPECT_TRUE(d.load().has_value()) << std::hex << v;
+  }
+  for (const uint32_t v : {0x0005'0004U, 0x0006'0005U, 0x0004'0005U, 0U}) {
+    Core dev;
+    ON_CALL(dev, csr_read32(csr::kVersion.addr())).WillByDefault(Return(v));
+    EXPECT_CALL(dev, csr_write32(_, _)).Times(0);
+    Driver d(dev, config());
+    EXPECT_THAT(d.load(), Fails(Error::Code::kBadVersion, csr::kVersion.addr(), v))
+        << std::hex << v;
+  }
+}
+
+// Host rules 1 and 6: zero the memory only once RING_BUSY is 0, then CONS_IDX = 0, base, size and
+// the enable, in this order.
+TEST(Driver, SetsUpTheRingByTheHostRules) {
+  Core dev;
+  const InSequence seq;
+  EXPECT_CALL(dev, csr_read32(csr::kRingBusy.addr()))
+      .WillOnce([&dev](uint32_t) {
+        EXPECT_EQ(dev.memory_.front(), kStale) << "zeroed while busy";
+        return 1U;
+      })
+      .WillOnce(Return(0));
+  EXPECT_CALL(dev, csr_write32(csr::kConsIdx.addr(), 0)).WillOnce([&dev](uint32_t, uint32_t) {
+    EXPECT_TRUE(std::ranges::all_of(dev.memory_, [](std::byte b) { return b == std::byte{0}; }));
+  });
+  EXPECT_CALL(dev, csr_write32(csr::kRingBaseLo.addr(), 0x1000));
+  EXPECT_CALL(dev, csr_write32(csr::kRingBaseHi.addr(), 1));
+  EXPECT_CALL(dev, csr_write32(csr::kRingSizeLog2.addr(), kLog2));
+  EXPECT_CALL(dev, csr_write32(csr::kRingCtrl.addr(), 1));
+  EXPECT_CALL(dev, csr_read32(csr::kRingStatus.addr())).WillOnce(Return(0));
+  Driver d(dev, config());
+  EXPECT_TRUE(d.load().has_value());
+}
+
+TEST(Driver, GivesUpOnARingThatStaysBusy) {
+  Core dev;
+  EXPECT_CALL(dev, csr_read32(csr::kRingBusy.addr())).Times(3).WillRepeatedly(Return(1));
+  EXPECT_CALL(dev, csr_write32(csr::kRingCtrl.addr(), _)).Times(0);
+  Driver d(dev, config(), {.limits = {.poll_reads = 3}});
+  EXPECT_THAT(d.load(), Fails(Error::Code::kTimeout, csr::kRingBusy.addr(), 1));
+  EXPECT_EQ(dev.memory_.front(), kStale);
+}
+
+// Host rule 8: RING_STATUS's bits one by one; bresp_err is not a refused enable.
+TEST(Driver, ChecksEnableErrAlone) {
+  Core dev;
+  ON_CALL(dev, csr_read32(csr::kRingStatus.addr())).WillByDefault(Return(1));  // bresp_err
+  EXPECT_TRUE(Driver(dev, config()).load().has_value());
+  Core refused;
+  ON_CALL(refused, csr_read32(csr::kRingStatus.addr())).WillByDefault(Return(2));  // enable_err
+  EXPECT_CALL(refused, csr_write32(csr::kFeedCommit.addr(), _)).Times(0);
+  EXPECT_THAT(Driver(refused, config()).load(),
+              Fails(Error::Code::kRingEnableRefused, csr::kRingStatus.addr(), 2));
+}
+
+TEST(Driver, WaitsForBothCommits) {
+  for (const auto reg : {csr::kNetStatus.addr(), csr::kFeedStatus.addr()}) {
+    Core dev;
+    EXPECT_CALL(dev, csr_read32(reg)).WillOnce(Return(1)).WillOnce(Return(1)).WillOnce(Return(0));
+    EXPECT_TRUE(Driver(dev, config()).load().has_value());
+    Core stuck;
+    EXPECT_CALL(stuck, csr_read32(reg)).Times(4).WillRepeatedly(Return(1));
+    EXPECT_CALL(stuck, csr_write32(csr::kMaxQty.addr(), _)).Times(0);
+    EXPECT_THAT(Driver(stuck, config(), {.limits = {.poll_reads = 4}}).load(),
+                Fails(Error::Code::kTimeout, reg, 1));
+  }
+}
+
+// Only the rules in the config are written and armed; RULE_STATUS is read for the committed
+// rule's own bit (the others keep their reset error).
+TEST(Driver, WritesAndArmsOnlyTheConfiguredRules) {
+  Core dev;
+  ON_CALL(dev, csr_read32(csr::kRuleStatus.addr())).WillByDefault(Return(0xDB));  // 2 and 5 clear
+  EXPECT_CALL(dev, csr_write32(csr::kRuleSel.addr(), _)).Times(0);
+  EXPECT_CALL(dev, csr_write32(csr::kRuleSel.addr(), 2));
+  EXPECT_CALL(dev, csr_write32(csr::kRuleSel.addr(), 5));
+  EXPECT_CALL(dev, csr_write32(csr::kRuleArm.addr(), 0b10'0100));
+  EXPECT_TRUE(Driver(dev, config({2, 5})).load().has_value());
+
+  Core none;
+  EXPECT_CALL(none, csr_write32(csr::kRuleArm.addr(), _)).Times(0);
+  EXPECT_CALL(none, csr_write32(csr::kRuleCommit.addr(), _)).Times(0);
+  EXPECT_TRUE(Driver(none, config({})).load().has_value());
+}
+
+TEST(Driver, StopsAtARefusedRule) {
+  Core dev;
+  ON_CALL(dev, csr_read32(csr::kRuleStatus.addr())).WillByDefault(Return(0xFE));  // rule 3 set
+  EXPECT_CALL(dev, csr_write32(csr::kRuleArm.addr(), _)).Times(0);
+  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), _)).Times(0);
+  EXPECT_THAT(Driver(dev, config({0, 3, 6})).load(),
+              Fails(Error::Code::kRuleRefused, csr::kRuleStatus.addr(), 3));
+}
+
+TEST(Driver, ChecksTxStatusAfterEachTxCommand) {
+  struct Case {
+    uint32_t after_commit;
+    uint32_t after_userref;
+    Error::Code code;
+    uint32_t value;
+  };
+  for (const Case c : {Case{.after_commit = 0,
+                            .after_userref = 0,
+                            .code = Error::Code::kTxRefused,
+                            .value = 0},  // never accepted
+                       Case{.after_commit = 3,
+                            .after_userref = 3,
+                            .code = Error::Code::kTxRefused,
+                            .value = 3},  // valid, last refused
+                       Case{.after_commit = 1,
+                            .after_userref = 5,
+                            .code = Error::Code::kUserrefIgnored,
+                            .value = 5}}) {  // userref_ignored
+    Core dev;
+    EXPECT_CALL(dev, csr_read32(csr::kTxStatus.addr()))
+        .WillOnce(Return(c.after_commit))
+        .WillRepeatedly(Return(c.after_userref));
+    EXPECT_CALL(dev, csr_write32(csr::kTxCtrl.addr(), _)).Times(0);
+    EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), _)).Times(0);
+    EXPECT_THAT(Driver(dev, config()).load(), Fails(c.code, csr::kTxStatus.addr(), c.value));
+  }
+}
+
+// RESET_SEEN = 1 after step 8: a reset hit the load, which starts again at step 1 (ring set up
+// again, epoch count from 0 again).
+TEST(Driver, StartsOverAfterAResetDuringTheLoad) {
+  Core dev;
+  EXPECT_CALL(dev, csr_read32(csr::kResetSeen.addr())).WillOnce(Return(1)).WillOnce(Return(0));
+  EXPECT_CALL(dev, csr_read32(csr::kId.addr())).Times(2);
+  EXPECT_CALL(dev, csr_write32(csr::kResetSeen.addr(), 0)).Times(2);
+  EXPECT_CALL(dev, csr_write32(csr::kRingCtrl.addr(), 1)).Times(2);
+  Driver d(dev, config());
+  EXPECT_TRUE(d.load().has_value());
+  EXPECT_EQ(d.cfg_epoch(), 1);
+}
+
+TEST(Driver, GivesUpAfterTheAllowedLoads) {
+  Core dev;
+  EXPECT_CALL(dev, csr_read32(csr::kResetSeen.addr())).Times(2).WillRepeatedly(Return(1));
+  EXPECT_CALL(dev, csr_read32(csr::kId.addr())).Times(2);
+  EXPECT_THAT(Driver(dev, config(), {.limits = {}, .load_attempts = 2}).load(),
+              Fails(Error::Code::kResetDuringLoad, csr::kResetSeen.addr(), 1));
+}
+
+// Checks before step 1: nothing reaches the device.
+TEST(Driver, RefusesABadConfigOrRingMemoryBeforeAnyAccess) {
+  {
+    Core dev;
+    ON_CALL(dev, ring_iova()).WillByDefault(Return(0x1'0000'1800));
+    EXPECT_CALL(dev, csr_read32(_)).Times(0);
+    EXPECT_CALL(dev, csr_write32(_, _)).Times(0);
+    EXPECT_THAT(Driver(dev, config()).load(),
+                Fails(Error::Code::kBadConfig, csr::kRingBaseLo.addr(), 0x1800));
+  }
+  {
+    Core dev;
+    dev.memory_.resize(dev.memory_.size() / 2);
+    EXPECT_CALL(dev, csr_read32(_)).Times(0);
+    EXPECT_CALL(dev, csr_write32(_, _)).Times(0);
+    EXPECT_THAT(Driver(dev, config()).load(),
+                Fails(Error::Code::kBadConfig, csr::kRingSizeLog2.addr(), kLog2));
+  }
+  {
+    Core dev;
+    Config c = config();
+    c.order->userref_next = 0;  // NOLINT(bugprone-unchecked-optional-access): config() sets it
+    EXPECT_CALL(dev, csr_read32(_)).Times(0);
+    EXPECT_CALL(dev, csr_write32(_, _)).Times(0);
+    EXPECT_THAT(Driver(dev, c).load(),
+                Fails(Error::Code::kBadConfig, csr::kTxUserrefNext.addr(), 0));
+  }
+}
+
+}  // namespace

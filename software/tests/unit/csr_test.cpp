@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -33,6 +34,25 @@ static_assert(!CanRead<decltype(csr::kNetCommit)>);   // write-only
 static_assert(CanRead<decltype(csr::kNetStatus)> && CanWrite<decltype(csr::kNetCommit)>);
 static_assert(CanRead<decltype(csr::kResetSeen)> && CanWrite<decltype(csr::kResetSeen)>);
 
+// Arrays (audit/20 S4): a filter index past the last does not compile, a bitmap or the template is
+// written whole (a word array of another length does not compile), and an Array is not a register.
+template <std::size_t I>
+concept HasFilter = requires {
+  csr::kFilterIp<I>;
+  csr::kFilterPortEn<I>;
+};
+static_assert(HasFilter<0> && HasFilter<csr::kFilterCount - 1> && !HasFilter<csr::kFilterCount>);
+template <class A, std::size_t N>
+concept CanWriteWords =
+    requires(hft::Device& d, A a, std::array<uint32_t, N> w) { csr::write(d, a, w); };
+static_assert(CanWriteWords<decltype(csr::kSymbol), 2048>);
+static_assert(!CanWriteWords<decltype(csr::kSymbol), 2047> &&
+              !CanWriteWords<decltype(csr::kSymbol), 2049>);
+static_assert(CanWriteWords<decltype(csr::kLocateAllow), 2048> &&
+              CanWriteWords<decltype(csr::kTxTemplate), 10>);
+static_assert(!CanWriteWords<decltype(csr::kTxTemplate), 11>);
+static_assert(!CanWrite<decltype(csr::kSymbol)> && !CanRead<decltype(csr::kSymbol)>);
+
 constexpr uint32_t kWrittenLo = offsetof(hft_csr_t, RING.RING_WRITTEN.LO);
 constexpr uint32_t kWrittenHi = offsetof(hft_csr_t, RING.RING_WRITTEN.HI);
 
@@ -42,6 +62,17 @@ TEST(Csr, WritesAndReadsTheRegistersAddress) {
   EXPECT_CALL(dev, csr_read32(0x0110)).WillOnce(Return(7));
   csr::write(dev, csr::kNetCommit, 1);
   EXPECT_EQ(csr::read(dev, csr::kNetStatus), 7U);
+}
+
+TEST(Csr, WritesAnArrayWordByWord) {
+  StrictMock<MockDevice> dev;
+  const InSequence seq;
+  std::array<uint32_t, 10> words{};
+  for (uint32_t i = 0; i < words.size(); ++i) {
+    words.at(i) = 0x100 + i;
+    EXPECT_CALL(dev, csr_write32(0x2020 + (4 * i), 0x100 + i));
+  }
+  csr::write(dev, csr::kTxTemplate, words);
 }
 
 TEST(Csr, FieldTakesItsBits) {

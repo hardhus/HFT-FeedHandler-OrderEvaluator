@@ -18,6 +18,7 @@ Format: one command per line, fields separated by spaces, numbers in hex without
   ring <entry> [torn <0|1>]      the next ring entry, unstamped; torn: the line made visible first (0: bytes 0-63,
                                  1: bytes 64-127), the other one on the next poll
   expect_ring <entry>            the entries as the ring holds them (stamped), in ring order; tests only
+  cfg ...                        the driver's configuration (common/cfg_vectors.py); the device skips it
   end
 Usage: python firmware/tb/common/replay_vectors.py <out file>   (firmware/tb on PYTHONPATH)
 """

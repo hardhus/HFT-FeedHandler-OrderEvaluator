@@ -550,24 +550,38 @@ def cpp_access_mismatches(text: str) -> list[str]:
     """Declarations of hft/csr.hpp that disagree with the RDL: a register whose Access is not its sw access, a
     path the RDL lacks, a 64-bit counter whose halves are not read-only registers, and a declaration that does not
     take its address from offsetof (it could not be checked), and a counter declared live (HI, LO, HI) that the
-    generated header holds as a snapshot counter, or the other way round."""
+    generated header holds as a snapshot counter, or the other way round. A register of a regfile array
+    (FILTER[I].IP) is checked as element 0, an Array of a register array (TX_TEMPLATE) as element 0 and one of a
+    memory (SYMBOL.mem) against the memory's sw access."""
     regs = regs_by_path()
     header = (REPO / "software" / "include" / "gen" / "hft_csr.h").read_text(encoding="utf-8")
     live = set(re.findall(r"hft_csr__counter64_live_t (\w+);", header))
     text = re.sub(r"//[^\n]*", "", text)
 
+    mems = {m.path: m for m in csr_mems()}
+
     def kind(path: str) -> str | None:
-        if path not in regs:
+        path = path.replace("[I]", "[0]")
+        if path.endswith(".mem") and path[:-4] in mems:
+            m = mems[path[:-4]]
+            rw = (m.sw_read, m.sw_write)
+        elif path in regs:
+            rw = (regs[path].readable, regs[path].writable)
+        else:
             return None
-        r = regs[path]
-        return {(True, True): "RW", (True, False): "RO", (False, True): "WO"}.get((r.readable, r.writable))
+        return {(True, True): "RW", (True, False): "RO", (False, True): "WO"}.get(rw)
 
     out = []
-    regs_found = re.findall(rf"\bReg<{OFFSETOF}, Access::(\w+)>", text)
+    regs_found = re.findall(rf"\bReg<{OFFSETOF},\s*Access::(\w+)>", text)
+    arrays = [(p if p.endswith(".mem") else f"{p}[0]", a)
+              for p, a in re.findall(rf"\bArray<{OFFSETOF},\s*[^,<>]+<[^<>]+>,\s*Access::(\w+)>", text)]  # fmt: skip
     counters = re.findall(rf"\b(Live)?Counter64<{OFFSETOF}>", text)
-    declared = len(re.findall(r"\bReg<(?!uint32_t)", text)) + len(re.findall(r"\b(?:Live)?Counter64<(?!Lo\b)", text))
-    if declared != len(regs_found) + len(counters):
-        out.append(f"{declared - len(regs_found) - len(counters)} declaration(s) not in the offsetof form")
+    declared = sum(len(re.findall(pattern, text)) for pattern in
+                   (r"\bReg<(?!uint32_t)", r"\bArray<(?!uint32_t|Base\b)", r"\b(?:Live)?Counter64<(?!Lo\b)"))  # fmt: skip
+    found = len(regs_found) + len(arrays) + len(counters)
+    if declared != found:
+        out.append(f"{declared - found} declaration(s) not in the offsetof form")
+    regs_found += arrays
     for path, access in regs_found:
         if kind(path) != CPP_KINDS.get(access):
             out.append(f"{path}: {access}, RDL {kind(path)}")
@@ -587,8 +601,8 @@ def test_cpp_register_access_matches_the_rdl():
     text = CPP_CSR.read_text(encoding="utf-8")
     assert re.search(r"\bReg<at\(", text), "no register found in hft/csr.hpp"
     assert cpp_access_mismatches(text) == []
-    # The check itself: a wrong kind, an unknown path, a counter the RDL lacks, a raw address and both counter kinds
-    # swapped.
+    # The check itself: a wrong kind, an unknown path, a counter the RDL lacks, a raw address, both counter kinds
+    # swapped, and the arrays: a filter, a register array and a memory with a wrong kind, an Array not in the form.
     fake = """
         inline constexpr Reg<at(offsetof(hft_csr_t, NET.NET_STATUS)), Access::kReadWrite> a{};
         inline constexpr Reg<at(offsetof(hft_csr_t, NET.NO_SUCH)), Access::kRead> b{};
@@ -597,11 +611,20 @@ def test_cpp_register_access_matches_the_rdl():
         inline constexpr LiveCounter64<at(offsetof(hft_csr_t, GLOBAL.TS_SNAPSHOT))> g{};
         inline constexpr Reg<0x0110, Access::kRead> d{};  // Reg<at(offsetof(hft_csr_t, X)), Access::kRead> in a comment
         inline constexpr Reg<at(offsetof(hft_csr_t, GLOBAL.ID)), Access::kRead> e{};
+        inline constexpr Reg<at(offsetof(hft_csr_t, NET.FILTER[I].IP)),
+                             Access::kRead> h{};
+        inline constexpr Array<at(offsetof(hft_csr_t, TX.TX_TEMPLATE)),
+                               std::extent_v<decltype(hft_csr__TX_t::TX_TEMPLATE)>, Access::kWrite> i{};
+        inline constexpr Array<at(offsetof(hft_csr_t, SYMBOL.mem)), std::extent_v<decltype(x)>, Access::kRead> j{};
+        inline constexpr Array<at(offsetof(hft_csr_t, SYMBOL.mem)), 2048, Access::kReadWrite> k{};
     """
     assert cpp_access_mismatches(fake) == [
-        "1 declaration(s) not in the offsetof form",
+        "2 declaration(s) not in the offsetof form",
         "NET.NET_STATUS: kReadWrite, RDL RO",
         "NET.NO_SUCH: kRead, RDL None",
+        "NET.FILTER[I].IP: kRead, RDL RW",
+        "TX.TX_TEMPLATE[0]: kWrite, RDL RW",
+        "SYMBOL.mem: kRead, RDL RW",
         "FEED.RESYNC_SEQ.LO: counter half, RDL None",
         "FEED.RESYNC_SEQ.HI: counter half, RDL None",
         "RING.RING_WRITTEN: declared snapshot, header live",
