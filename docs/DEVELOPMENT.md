@@ -162,6 +162,9 @@ the WSL disk is much faster than `/mnt/d`, see `.env.example`):
   message of a range, about 59 minutes per source; the two sources run side by side).
   The F9 mutation run (`audit/f9-mutasyon/s7_mut.py`, 14 mutants) takes about 33 minutes on WSL, 20 of them for
   `lat_packer`, whose stage rebuilds every core test it needs.
+  After C0 (999 tests, 2 `long` ones, `just cpp-san` and `just cosim` with 58 and 57 C++ tests, about 3 seconds
+  each once built): on GitHub the x64 `ci` job takes about 31 minutes and the arm64 one about 33. The Raspberry Pi 5
+  runs the tests in about 15 minutes plus 14 for the long ones; WSL about 30 plus 15.
 - **Every run has a seed.** Each test prints a line such as
   `[hft] reset_sync seed=1302067203 build=reset_sync_33b5cad549 ... (rerun: HFT_SEED=1302067203)`.
   The seed drives cocotb's `random` and Verilator's randomized initial state (`--x-initial unique`): flops without a
@@ -437,7 +440,6 @@ The project file is generated and never committed. Sources come from the same fi
 | `.venv/bin/python` disappears, builds fail with missing `cocotb/share/...` files | Something on the Windows side touched the repo's `.venv` (it is shared through `/mnt/d`). On WSL set `UV_PROJECT_ENVIRONMENT=/home/<you>/.cache/hft-feedhandler/venv` in `.env.local` and run `just setup`; the venv then lives on ext4, out of Windows' reach |
 | `SRE module mismatch` in a build log | A Verilator helper (`verilator_includer`) ran with another Python than the venv's stdlib on `PYTHONPATH`. The runner sets `PYTHON3` for make to the venv interpreter; keep that when changing the runner |
 | Slow first build on `/mnt/d` | Exclude the repo's `build/` and `.tools/` folders from Windows Defender real-time scanning, or set `HFT_BUILD_DIR` in `.env.local` to a WSL path (see `.env.example`; run `just clean` from WSL then) |
-| `just test ... -k 'a and b'` from Windows runs no test | The Windows recipes forward their arguments to WSL through `bash -lc "..."`, which drops the quotes. Run a `-k` with spaces from WSL |
 | Lint does not flag a signal named `*unused*` | Verilator ignores names matching `--unused-regexp` (`*unused*`) on purpose |
 | `Unsupported arch` | 32-bit Pi OS is not supported. Install the 64-bit image |
 | Wrong `python` inside recipes | Do not source OSS CAD Suite's `environment` script; the justfile only adds its `bin/` to `PATH` |
