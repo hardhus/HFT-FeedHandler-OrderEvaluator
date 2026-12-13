@@ -8,6 +8,15 @@
 
 namespace hft {
 
+namespace {
+
+std::string ring_entry(const char* what, const Error& e) {
+  return std::format("{} (entry {}, read 0x{:x}, code {})", what, e.addr, e.value,
+                     std::to_underlying(e.code));
+}
+
+}  // namespace
+
 std::string to_string(const Error& e) {
   const char* what = "?";
   switch (e.code) {
@@ -45,6 +54,14 @@ std::string to_string(const Error& e) {
       return std::format("ring memory could not be mapped (errno {}: {}, code {})", e.value,
                          std::generic_category().message(static_cast<int>(e.value)),
                          std::to_underlying(e.code));
+    case Error::Code::kRingCtrlMismatch:
+      return ring_entry("ring entry's two ctrl bytes differ", e);
+    case Error::Code::kRingVersion:
+      return ring_entry("ring entry of an unknown format version", e);
+    case Error::Code::kRingIdx:
+      return ring_entry("ring entry's ring_idx is not its index", e);
+    case Error::Code::kRingKind:
+      return ring_entry("ring entry of an unknown kind", e);
   }
   return std::format("{} (register 0x{:04x}, read 0x{:08x}, code {})", what, e.addr, e.value,
                      std::to_underlying(e.code));

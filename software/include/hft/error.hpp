@@ -24,6 +24,12 @@ struct Error {
     kUserrefIgnored,   // TX_STATUS.userref_ignored after TX_USERREF_NEXT (addr of TX_STATUS, value)
     kResetDuringLoad,  // RESET_SEEN read 1 after every allowed load (addr of RESET_SEEN, 1)
     kRingMemory,       // the ring's memory could not be mapped (addr 0, errno)
+    // A ring entry with both phases in that breaks a check (EventRing; addr = the low 32 bits of
+    // the entry's index):
+    kRingCtrlMismatch,  // the two ctrl bytes differ (value: ctrl0 << 8 | ctrl1)
+    kRingVersion,       // the format version is not 1 (value: the ctrl byte)
+    kRingIdx,           // ring_idx is not the entry's index (value: ring_idx)
+    kRingKind,          // the kind is not 1..6 (value: the kind)
   };
 
   Code code;
