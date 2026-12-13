@@ -1,8 +1,10 @@
 # Unit tests: GoogleTest, no simulator (audit/17 section 5, level 1).
 include(GoogleTest)
 
-add_executable(hft_unit_tests vectors_test.cpp replay_device_test.cpp csr_test.cpp)
+add_executable(hft_unit_tests vectors_test.cpp replay_device_test.cpp csr_test.cpp config_test.cpp)
 target_link_libraries(hft_unit_tests PRIVATE hft hft_mock hft_vectors hft_replay GTest::gtest_main)
 target_compile_options(hft_unit_tests PRIVATE ${HFT_WARNINGS})
+# Written by firmware/tb/common/cfg_vectors.py (selftest test_cfg_vectors.py keeps it current).
+target_compile_definitions(hft_unit_tests PRIVATE HFT_CFG_SAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/cfg_sample.vec")
 # One ctest entry per test, found when ctest runs (not at build time).
 gtest_discover_tests(hft_unit_tests DISCOVERY_MODE PRE_TEST)

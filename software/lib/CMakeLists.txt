@@ -1,6 +1,6 @@
 # libhft (audit/17 section 2, audit/20): the host library. Its interfaces are in include/hft/; errors return as
 # hft::Error, never as exceptions (audit/17 section 4).
-add_library(hft STATIC csr.cpp error.cpp)
+add_library(hft STATIC config.cpp csr.cpp error.cpp)
 target_link_libraries(hft PUBLIC hft_headers)
 target_compile_options(hft PRIVATE ${HFT_WARNINGS})
 

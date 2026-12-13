@@ -23,6 +23,7 @@ template <uint32_t Addr, Access A>
 struct Reg {
   static constexpr uint32_t kAddr = Addr;
   static constexpr Access kAccess = A;
+  [[nodiscard]] constexpr uint32_t addr() const { return Addr; }
 };
 
 template <class R>
@@ -34,8 +35,10 @@ concept Writable = R::kAccess != Access::kRead;
 template <uint32_t Mask, unsigned Pos>
 struct Field {
   static constexpr uint32_t kMask = Mask;
+  static constexpr uint32_t kMax = Mask >> Pos;  // the largest value it holds
   static constexpr uint32_t get(uint32_t reg) { return (reg & Mask) >> Pos; }
   static constexpr uint32_t put(uint32_t value) { return (value << Pos) & Mask; }
+  static constexpr bool fits(uint64_t value) { return value <= kMax; }
 };
 
 // A 64-bit counter in a LO/HI pair. A snapshot counter changes only when a snapshot lands, so its
@@ -65,12 +68,34 @@ inline constexpr Reg<at(offsetof(hft_csr_t, NET.NET_COMMIT)), Access::kWrite> kN
 inline constexpr Reg<at(offsetof(hft_csr_t, NET.NET_STATUS)), Access::kRead> kNetStatus{};
 using NetCommitBusy =
     Field<HFT_CSR__NET__NET_STATUS__COMMIT_BUSY_bm, HFT_CSR__NET__NET_STATUS__COMMIT_BUSY_bp>;
+inline constexpr Reg<at(offsetof(hft_csr_t, NET.LOCAL_MAC_HI)), Access::kReadWrite> kLocalMacHi{};
+using LocalMacHi = Field<HFT_CSR__NET__LOCAL_MAC_HI__MAC_bm, HFT_CSR__NET__LOCAL_MAC_HI__MAC_bp>;
 
-// RING: the live counters.
+// ITCH
+inline constexpr Reg<at(offsetof(hft_csr_t, ITCH.ITCH_CTRL)), Access::kReadWrite> kItchCtrl{};
+using ItchClassEn =
+    Field<HFT_CSR__ITCH__ITCH_CTRL__CLASS_EN_bm, HFT_CSR__ITCH__ITCH_CTRL__CLASS_EN_bp>;
+using ItchClassFilter =
+    Field<HFT_CSR__ITCH__ITCH_CTRL__CLASS_FILTER_bm, HFT_CSR__ITCH__ITCH_CTRL__CLASS_FILTER_bp>;
+
+// RING
+inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_SIZE_LOG2)), Access::kReadWrite>
+    kRingSizeLog2{};
 inline constexpr LiveCounter64<at(offsetof(hft_csr_t, RING.RING_WRITTEN))> kRingWritten{};
 inline constexpr LiveCounter64<at(offsetof(hft_csr_t, RING.RING_BRESP_ERR))> kRingBrespErr{};
 
-// TX: the live counter.
+// STRATEGY
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_CTRL)), Access::kReadWrite> kRuleCtrl{};
+using RuleMsgMask =
+    Field<HFT_CSR__STRATEGY__RULE_CTRL__MSG_MASK_bm, HFT_CSR__STRATEGY__RULE_CTRL__MSG_MASK_bp>;
+using RuleSideMatch =
+    Field<HFT_CSR__STRATEGY__RULE_CTRL__SIDE_MATCH_bm, HFT_CSR__STRATEGY__RULE_CTRL__SIDE_MATCH_bp>;
+using RuleActionSide = Field<HFT_CSR__STRATEGY__RULE_CTRL__ACTION_SIDE_bm,
+                             HFT_CSR__STRATEGY__RULE_CTRL__ACTION_SIDE_bp>;
+using RuleSelIdx = Field<HFT_CSR__STRATEGY__RULE_SEL__IDX_bm, HFT_CSR__STRATEGY__RULE_SEL__IDX_bp>;
+
+// TX
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_USERREF_NEXT)), Access::kWrite> kTxUserrefNext{};
 inline constexpr LiveCounter64<at(offsetof(hft_csr_t, TX.MBOX_DROP))> kMboxDrop{};
 
 // How long the library waits: reads, not time (a simulated device advances with each read, a real

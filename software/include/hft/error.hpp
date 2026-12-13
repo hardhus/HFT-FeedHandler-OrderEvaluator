@@ -15,6 +15,7 @@ struct Error {
   enum class Code : uint8_t {
     kTimeout,      // a register never read the value waited for (addr, the last value read)
     kTornCounter,  // a live 64-bit counter's two HI reads kept differing (addr of LO, the last HI)
+    kBadConfig,    // a Config value the register cannot take (addr of the register, the value)
   };
 
   Code code;

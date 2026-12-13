@@ -16,6 +16,9 @@ std::string to_string(const Error& e) {
     case Error::Code::kTornCounter:
       what = "live counter kept changing between its HI reads";
       break;
+    case Error::Code::kBadConfig:
+      what = "configuration value the register cannot take";
+      break;
   }
   return std::format("{} (register 0x{:04x}, read 0x{:08x}, code {})", what, e.addr, e.value,
                      std::to_underlying(e.code));
