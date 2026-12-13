@@ -26,10 +26,6 @@ uint64_t whole_number(const std::string& s, int base, const char* what) {
   return v;
 }
 
-bool is_hex_digit(char c) {
-  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-}
-
 }  // namespace
 
 std::vector<Line> read_lines(std::istream& in) {
@@ -46,11 +42,9 @@ std::vector<Line> read_lines(std::istream& in) {
 }
 
 uint64_t parse_hex(const std::string& word) {
-  // from_chars takes no sign or prefix; the digit check keeps "+1" and " 1" out, the length check
+  // from_chars into an unsigned type takes no sign, space or "0x" prefix (whole_number rejects
+  // those); the length check keeps out more than 16 digits, even leading zeros that would not
   // overflow.
-  for (const char c : word) {
-    if (!is_hex_digit(c)) throw Error("bad hex number '" + word + "'");
-  }
   if (word.size() > 16) throw Error("hex number '" + word + "' wider than 64 bits");
   return whole_number(word, 16, "hex number");
 }
