@@ -2,8 +2,10 @@
 // firmware/tb/common/cosim_vectors.py through hft::SimDevice and checks every expected value. The
 // expectations come from the Python models (decision 6); this file only executes and compares.
 // hft::Driver loads the file's configuration and takes the snapshots (audit/20 S6); the ring memory
-// starts with stale bytes, so a load that does not zero it fails. Ring entries are read as host
-// software reads them (both ctrl bytes with the expected phase).
+// starts with stale bytes, so a load that does not zero it fails. hft::EventRing reads the ring
+// (audit/21 S6), with CONS_IDX every kUpdateEvery entries, so the real RTL gets the consumer's
+// CONS_IDX writes. At the end the consumer's count must equal RING_WRITTEN, the last snapshot's
+// RING_COMMIT_ENTRIES and, in CONS_IDX, the last index it reported.
 //
 // Masked fields (timestamps) are checked for order instead: each one non-decreasing in ring order
 // and between TS_SNAPSHOT of the first and the last snapshot. Every other byte must be equal. After
@@ -28,10 +30,12 @@
 #include <vector>
 
 #include "config_reader.hpp"
-#include "gen/event_desc.h"
 #include "hft/config.hpp"
+#include "hft/counters.hpp"
+#include "hft/csr.hpp"
 #include "hft/driver.hpp"
 #include "hft/error.hpp"
+#include "hft/event_ring.hpp"
 #include "sim_device.hpp"
 #include "vectors.hpp"
 
@@ -43,9 +47,8 @@ using hft::vectors::parse_bytes;
 using hft::vectors::parse_hex;
 using hft::vectors::parse_mask;
 
-constexpr std::size_t kEntry = 128;
-constexpr std::array<std::size_t, 2> kCtrl = {offsetof(hft::desc::EosEntry, ctrl0),
-                                              offsetof(hft::desc::EosEntry, ctrl1)};
+// The scenario's few entries do not reach N/4 of the ring (audit/21 S0): every second one.
+constexpr uint32_t kUpdateEvery = 2;
 constexpr uint64_t kDrainCycles = 2'000'000;  // host cycles
 constexpr uint64_t kQuietCycles = 4'000;      // net cycles after the drain with nothing new allowed
 constexpr int kPollReads = 1'000;
@@ -75,10 +78,7 @@ uint64_t le(const Bytes& b, std::size_t ofs, std::size_t n) {
 
 class Runner {
  public:
-  explicit Runner(hft::SimDevice& dev) : dev_(&dev) {
-    const auto mem = dev_->event_ring_memory();
-    slots_ = mem.size() / kEntry;
-  }
+  explicit Runner(hft::SimDevice& dev) : dev_(&dev) {}
 
   void csr_r(uint32_t a, uint32_t want, uint32_t mask) {
     const uint32_t got = dev_->csr_read32(a);
@@ -100,6 +100,10 @@ class Runner {
     if (const auto r = driver_->load(); !r) fail("load: " + hft::to_string(r.error()));
     if (driver_->cfg_epoch() != epoch)
       fail("cfg_epoch " + std::to_string(driver_->cfg_epoch()) + ", want " + std::to_string(epoch));
+    auto ring =
+        hft::EventRing::create(*dev_, config.ring.size_log2, {.update_every = kUpdateEvery});
+    if (!ring) fail("EventRing: " + hft::to_string(ring.error()));
+    ring_.emplace(std::move(*ring));
   }
 
   // The driver's snapshot; its TS_SNAPSHOT is kept for the timestamp check.
@@ -108,6 +112,7 @@ class Runner {
     const auto s = driver_->snapshot();
     if (!s) fail("snapshot: " + hft::to_string(s.error()));
     ts_.push_back(s->ts_snapshot);
+    last_ = *s;
   }
 
   // Reads entries as the host does until `entries` are in memory and `frames` were sent.
@@ -158,6 +163,7 @@ class Runner {
       fail(std::to_string(got_.size() - ring_k_) + " entries read and not expected");
     if (tx_k_ != dev_->tx_frames().size()) fail("frames sent and not expected");
     if (ts_.size() < 2) fail("the timestamp check needs two snapshots");
+    check_counts();
     const uint64_t lo = ts_.front();
     const uint64_t hi = ts_.back();
     for (const auto& [name, values] : masked_) {
@@ -180,27 +186,49 @@ class Runner {
  private:
   [[noreturn]] static void fail(const std::string& msg) { throw Failure(msg); }
 
-  // The next entry if both ctrl bytes show the expected phase (the NVMe pattern, host rule 2).
+  // The next entry, through EventRing; a broken check fails the test.
   bool poll_entry() {
-    const auto mem = dev_->event_ring_memory();
-    const std::size_t idx = got_.size();
-    const std::size_t base = (idx % slots_) * kEntry;
-    const bool phase = (idx / slots_) % 2 == 0;  // 1 on the first pass
-    for (const std::size_t c : kCtrl) {
-      if (((mem[base + c] & std::byte{hft::desc::kCtrlPhase}) != std::byte{0}) != phase)
-        return false;
-    }
-    Bytes e(kEntry);
-    for (std::size_t i = 0; i < kEntry; ++i) e[i] = static_cast<uint8_t>(mem[base + i]);
-    if (le(e, 16, 4) != (idx & 0xFFFF'FFFF))
-      fail("entry " + std::to_string(idx) + ": ring_idx " + std::to_string(le(e, 16, 4)));
-    got_.push_back(std::move(e));
+    if (!ring_) fail("a ring entry before the load");
+    hft::Entry e;
+    const hft::Result<bool> r = ring_->poll(e);
+    if (!r) fail("EventRing: " + hft::to_string(r.error()));
+    if (!*r) return false;
+    Bytes b(e.bytes().size());
+    std::ranges::transform(e.bytes(), b.begin(),
+                           [](std::byte x) { return std::to_integer<uint8_t>(x); });
+    got_.push_back(std::move(b));
     return true;
+  }
+
+  // The consumer's count against the core's: RING_WRITTEN (live), the last snapshot's
+  // RING_COMMIT_ENTRIES, and CONS_IDX = the last multiple of kUpdateEvery reported. No drop in the
+  // last snapshot, so no entry carries overflow_before.
+  void check_counts() {
+    if (!ring_ || !driver_) fail("the counts before the load");
+    const uint64_t n = ring_->index();
+    if (ring_->stats().entries != n || got_.size() != n)
+      fail("EventRing counted " + std::to_string(ring_->stats().entries) + " entries at index " +
+           std::to_string(n) + ", " + std::to_string(got_.size()) + " read");
+    const auto live = driver_->live_counts();
+    if (!live) fail("live counts: " + hft::to_string(live.error()));
+    if (live->ring_written != n)
+      fail("RING_WRITTEN " + std::to_string(live->ring_written) + ", read " + std::to_string(n));
+    if (last_.ring.commit_entries != n)
+      fail("RING_COMMIT_ENTRIES " + std::to_string(last_.ring.commit_entries) + ", read " +
+           std::to_string(n));
+    const uint32_t cons = hft::csr::read(*dev_, hft::csr::kConsIdx);
+    if (cons != n - (n % kUpdateEvery))
+      fail("CONS_IDX " + std::to_string(cons) + " after " + std::to_string(n) + " entries");
+    const bool dropped = last_.ring.drop_pkts != 0 || last_.ring.drop_orders != 0;
+    if (!dropped && ring_->stats().overflow_before != 0)
+      fail("overflow_before on " + std::to_string(ring_->stats().overflow_before) +
+           " entries without a drop");
   }
 
   hft::SimDevice* dev_;  // not owned
   std::optional<hft::Driver> driver_;
-  std::size_t slots_ = 0;
+  std::optional<hft::EventRing> ring_;
+  hft::Snapshot last_;
   std::vector<Bytes> got_;
   std::size_t ring_k_ = 0, tx_k_ = 0;
   std::vector<uint64_t> ts_;
