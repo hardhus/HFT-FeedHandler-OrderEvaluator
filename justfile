@@ -321,6 +321,25 @@ cpp-tests NAME TYPE SAN *CTEST:
     cmake --build "$out/cmake" -j "$(nproc)"
     ctest --test-dir "$out/cmake" --output-on-failure "$@"
 
+# The benchmarks (software/bench), always built in Release under $HFT_BUILD_DIR/bench; the results also as JSON in
+# $HFT_BUILD_DIR/bench/results.json, which also fails the recipe if a benchmark's own check failed. Arguments go to
+# the benchmark (e.g. --benchmark_filter=PollEmpty). Not in `just ci`: every build there compiles them, none runs
+# them (audit/21 decision 7).
+[positional-arguments]
+[script("bash")]
+[unix]
+bench *ARGS:
+    set -euo pipefail
+    out="$HFT_BUILD_DIR/bench"
+    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_SANITIZE=OFF -DHFT_COSIM=OFF
+    cmake --build "$out/cmake" -j "$(nproc)" --target hft_bench
+    rm -f "$out/results.json"
+    "$out/cmake/bench/hft_bench" --benchmark_out="$out/results.json" --benchmark_out_format=json "$@"
+    # A benchmark whose own check failed (SkipWithError) prints a line, and the program still exits 0.
+    if grep -q '"error_occurred": true' "$out/results.json"; then
+      echo "bench: a benchmark failed its check (error_occurred in $out/results.json)"; exit 1
+    fi
+
 # doctor + gen-check + lint + formal + test + cpp-san + cosim + test-long + coverage (the old coverage files deleted
 # first). `just cpp` is not in it: `just cosim` builds and runs the same tests.
 [unix]
@@ -486,6 +505,15 @@ cpp *ARGS:
 cpp-san *ARGS:
     {{ wsl_run }}
     Invoke-Wsl just cpp-san @args; exit $LASTEXITCODE
+
+# The benchmarks in WSL (arguments go to the benchmark)
+[windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
+bench *ARGS:
+    {{ wsl_run }}
+    Invoke-Wsl just bench @args; exit $LASTEXITCODE
 
 # doctor + gen-check + lint + formal + test + cpp-san + cosim + test-long + coverage in WSL
 [windows]

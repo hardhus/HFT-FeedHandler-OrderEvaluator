@@ -10,8 +10,10 @@
 #   tests/features/   include/hft/features.hpp stops the build for each missing feature
 #   tests/san/        the sanitizer build stops each kind of bug (HFT_SANITIZE only as a test)
 #   tests/cosim/      the co-simulation smoke test (HFT_COSIM only)
+#   bench/            benchmarks (Google Benchmark)
 # `just cpp` builds and runs the unit, replay and features tests, `just cpp-san` the same with HFT_SANITIZE=ON (and
-# tests/san), `just cosim` adds HFT_COSIM=ON; each generates its vectors first.
+# tests/san), `just cosim` adds HFT_COSIM=ON; each generates its vectors first. Each of them builds the benchmarks
+# without running them; `just bench` builds them in Release and runs them.
 cmake_minimum_required(VERSION 3.20)
 project(hft_software LANGUAGES CXX)
 
@@ -49,6 +51,19 @@ endif()
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 add_subdirectory(${HFT_GOOGLETEST_DIR} ${CMAKE_BINARY_DIR}/googletest EXCLUDE_FROM_ALL)
 
+# Google Benchmark the same way (audit/21 decisions 7 and 15): the library only, no tests, nothing installed. Its own
+# -Werror is off too: third-party code gets none of this project's warnings (HFT_WARNINGS below).
+set(HFT_BENCHMARK_DIR "${PROJECT_SOURCE_DIR}/../.tools/benchmark" CACHE PATH "Google Benchmark source tree")
+if(NOT EXISTS "${HFT_BENCHMARK_DIR}/CMakeLists.txt")
+  message(FATAL_ERROR "Google Benchmark not found in ${HFT_BENCHMARK_DIR} (run: just setup)")
+endif()
+set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_INSTALL_DOCS OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)
+add_subdirectory(${HFT_BENCHMARK_DIR} ${CMAKE_BINARY_DIR}/benchmark EXCLUDE_FROM_ALL)
+
 add_subdirectory(lib)
 add_subdirectory(devices/mock)
 add_subdirectory(devices/vectors)
@@ -57,6 +72,7 @@ add_subdirectory(tests/unit)
 add_subdirectory(tests/replay)
 add_subdirectory(tests/features)
 add_subdirectory(tests/san)
+add_subdirectory(bench)
 
 if(HFT_COSIM)
   add_subdirectory(devices/sim)

@@ -19,13 +19,14 @@
 #
 # Off in one place, with its reason there (a NOLINT always names its check and says why):
 #   readability-implicit-bool-conversion in sim_device.cpp (Verilator's 1-bit ports are uint8_t),
-#   misc-const-correctness on smoke_test.cpp's main (argv's type is fixed),
+#   misc-const-correctness on smoke_test.cpp's and ring_poll_bench.cpp's main (argv's type is fixed),
 #   modernize-use-string-view on replay_device_test.cpp's two script lines (joined with operator+).
 #
 # Tuned:
 #   readability-implicit-bool-conversion pointer conditions allowed; an integer is compared (!= 0) explicitly.
 #   misc-include-cleaner                 each file includes what it uses; GoogleTest's internal headers are not
-#                                        named (tests include gtest/gtest.h only).
+#                                        named (tests include gtest/gtest.h only), nor Google Benchmark's (the
+#                                        benchmarks include benchmark/benchmark.h only).
 #   readability-function-cognitive-complexity
 #                                        macro bodies not counted: each EXPECT_* expands into branches of its own.
 #   misc-non-private-member-variables-in-classes
@@ -55,7 +56,7 @@ WarningsAsErrors: '*'
 HeaderFilterRegex: 'software/(devices|include/hft|tests)/'
 CheckOptions:
   readability-implicit-bool-conversion.AllowPointerConditions: true
-  misc-include-cleaner.IgnoreHeaders: 'gtest/.*;gmock/.*'
+  misc-include-cleaner.IgnoreHeaders: 'gtest/.*;gmock/.*;benchmark/.*'
   readability-function-cognitive-complexity.IgnoreMacros: true
   misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
   bugprone-signed-bitwise.IgnorePositiveIntegerLiterals: true

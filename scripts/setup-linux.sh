@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Idempotent Linux setup: apt prerequisites, pinned OSS CAD Suite + Verible, GoogleTest (C++), Python env.
+# Idempotent Linux setup: apt prerequisites, pinned OSS CAD Suite + Verible, GoogleTest and Google Benchmark (C++),
+# Python env.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -58,6 +59,8 @@ fetch_tool oss-cad-suite "$PLAT-$OSS_CAD_SUITE_DATE"   "https://github.com/Yosys
 fetch_tool verible "$VARCH-$VERIBLE_VERSION"   "https://github.com/chipsalliance/verible/releases/download/$VERIBLE_VERSION/verible-$VERIBLE_VERSION-linux-static-$VARCH.tar.gz"   "$VER_SHA" 1
 # The C++ host side's test library (software/deps.env); the source tree only, CMake builds it.
 fetch_tool googletest "$GOOGLETEST_VERSION"   "https://github.com/google/googletest/releases/download/v$GOOGLETEST_VERSION/googletest-$GOOGLETEST_VERSION.tar.gz"   "$GOOGLETEST_SHA256" 1
+# The C++ benchmark library (software/deps.env), also built by CMake from its source tree.
+fetch_tool benchmark "$BENCHMARK_VERSION"   "https://github.com/google/benchmark/archive/refs/tags/v$BENCHMARK_VERSION.tar.gz"   "$BENCHMARK_SHA256" 1
 
 # 3) Python env (pyproject.toml arrives in F0/S7)
 if [[ -f pyproject.toml ]]; then

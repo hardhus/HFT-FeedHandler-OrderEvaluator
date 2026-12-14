@@ -58,6 +58,13 @@ if [[ "$gtv" == "$GOOGLETEST_VERSION" && -f .tools/googletest/CMakeLists.txt ]];
 else
   bad "googletest ${gtv:-missing}, want $GOOGLETEST_VERSION (run: just setup)"
 fi
+# Google Benchmark source tree for the C++ benchmarks (software/deps.env), unpacked by `just setup`.
+gbv=$(cat .tools/benchmark/.hft-version 2>/dev/null)
+if [[ "$gbv" == "$BENCHMARK_VERSION" && -f .tools/benchmark/CMakeLists.txt ]]; then
+  ok "benchmark $gbv (.tools/benchmark)"
+else
+  bad "benchmark ${gbv:-missing}, want $BENCHMARK_VERSION (run: just setup)"
+fi
 
 if [[ -f pyproject.toml ]]; then
   if cv=$(uv run --frozen python -c 'import cocotb; print(cocotb.__version__)' 2>/dev/null); then
