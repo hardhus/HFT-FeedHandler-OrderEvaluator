@@ -375,6 +375,13 @@ void write(Device& dev, Array<Base, N, A> /*array*/,
     dev.csr_write32(Base + static_cast<uint32_t>(4 * i), words[i]);
 }
 
+// Up to four bytes in wire order as a register value: the first byte in [31:24].
+inline uint32_t wire_word(std::span<const uint8_t> bytes) {
+  uint32_t v = 0;
+  for (std::size_t i = 0; i < 4; ++i) v = v << 8U | (i < bytes.size() ? bytes[i] : 0U);
+  return v;
+}
+
 // The word of a 2048-word locate bitmap (bit locate % 32 of word locate / 32) that holds locate.
 template <uint32_t Base, Access A>
   requires(A != Access::kRead)

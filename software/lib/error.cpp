@@ -56,6 +56,12 @@ std::string to_string(const Error& e) {
     case Error::Code::kPathOpen:
       what = "TX configuration change while the order path is open";
       break;
+    case Error::Code::kMailboxFull:
+      what = "mailbox full";
+      break;
+    case Error::Code::kOrderTableFull:
+      what = "order slot still held by a pending order";
+      break;
     case Error::Code::kRingMemory:
       return std::format("ring memory could not be mapped (errno {}: {}, code {})", e.value,
                          std::generic_category().message(static_cast<int>(e.value)),

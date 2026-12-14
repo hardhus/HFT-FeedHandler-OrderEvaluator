@@ -24,13 +24,6 @@ Result<void> fail(Error::Code code, uint32_t addr, uint32_t value) {
   return std::unexpected(Error{.code = code, .addr = addr, .value = value});
 }
 
-// Up to four bytes in wire order as a register value: the first byte in [31:24].
-uint32_t wire_word(std::span<const uint8_t> bytes) {
-  uint32_t v = 0;
-  for (std::size_t i = 0; i < 4; ++i) v = v << 8U | (i < bytes.size() ? bytes[i] : 0U);
-  return v;
-}
-
 uint32_t lo32(uint64_t v) { return static_cast<uint32_t>(v); }
 uint32_t hi32(uint64_t v) { return static_cast<uint32_t>(v >> 32U); }
 
@@ -162,9 +155,9 @@ void Driver::load_feed() {
                  csr::FeedCtrlSessionCheck::put(feed.session_check ? 1 : 0) |
                  csr::FeedCtrlResyncLearn::put(feed.resync_learn ? 1 : 0) |
                  csr::FeedCtrlFilterMask::put(feed.filter_mask));
-  csr::write(dev, csr::kSession0, wire_word(session.subspan(0, 4)));
-  csr::write(dev, csr::kSession1, wire_word(session.subspan(4, 4)));
-  csr::write(dev, csr::kSession2, wire_word(session.subspan(8, 2)));
+  csr::write(dev, csr::kSession0, csr::wire_word(session.subspan(0, 4)));
+  csr::write(dev, csr::kSession1, csr::wire_word(session.subspan(4, 4)));
+  csr::write(dev, csr::kSession2, csr::wire_word(session.subspan(8, 2)));
   csr::write(dev, csr::kResyncSeqLo, lo32(feed.resync_seq));
   csr::write(dev, csr::kResyncSeqHi, hi32(feed.resync_seq));
   csr::write(dev, csr::kItchCtrl,
@@ -229,9 +222,9 @@ Result<void> Driver::write_tx(const TxConfig& tx) {
   Device& dev = *dev_;
   const std::span<const uint8_t> tmpl(tx.tmpl);
   std::array<uint32_t, decltype(csr::kTxTemplate)::kSize> words{};
-  for (std::size_t i = 0; i < words.size(); ++i) words[i] = wire_word(tmpl.subspan(4 * i, 4));
+  for (std::size_t i = 0; i < words.size(); ++i) words[i] = csr::wire_word(tmpl.subspan(4 * i, 4));
   csr::write(dev, csr::kTxTemplate, words);
-  csr::write(dev, csr::kTxTemplateTail, wire_word(tmpl.subspan(4 * words.size())));
+  csr::write(dev, csr::kTxTemplateTail, csr::wire_word(tmpl.subspan(4 * words.size())));
   csr::write(dev, csr::kTxOuch,
              csr::TxOuchDisplay::put(tx.display) | csr::TxOuchCapacity::put(tx.capacity) |
                  csr::TxOuchIse::put(tx.ise) | csr::TxOuchCrossType::put(tx.cross_type));

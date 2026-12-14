@@ -26,6 +26,8 @@ struct Error {
     kRingMemory,       // the ring's memory could not be mapped (addr 0, errno)
     kNoOrderPath,  // an order path command with no order path in the Config (addr of the register)
     kPathOpen,     // TX_COMMIT asked while kill = 0 and tx_en = 1 (addr of TX_COMMIT, 0)
+    kMailboxFull,  // MBOX_SPACE read 0: no send fits (addr of MBOX_SPACE, 0)
+    kOrderTableFull,  // the order's slot holds a pending order (addr of MBOX_SEND, its OrderId)
     // A ring entry with both phases in that breaks a check (EventRing; addr = the low 32 bits of
     // the entry's index):
     kRingCtrlMismatch,  // the two ctrl bytes differ (value: ctrl0 << 8 | ctrl1)
