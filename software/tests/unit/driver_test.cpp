@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -14,9 +16,12 @@
 #include <span>
 #include <vector>
 
+#include "gen/event_desc.h"
 #include "hft/config.hpp"
 #include "hft/csr.hpp"
 #include "hft/error.hpp"
+#include "hft/event_ring.hpp"
+#include "hft/ring_region.hpp"
 #include "mock_device.hpp"
 
 namespace {
@@ -267,6 +272,59 @@ TEST(Driver, GivesUpAfterTheAllowedLoads) {
   EXPECT_CALL(dev, csr_read32(csr::kId.addr())).Times(2);
   EXPECT_THAT(Driver(dev, config(), {.limits = {}, .load_attempts = 2}).load(),
               Fails(Error::Code::kResetDuringLoad, csr::kResetSeen.addr(), 1));
+}
+
+// loads() counts the loads that completed: not a failed one, and a load hit by a reset once.
+TEST(Driver, CountsTheLoadsThatCompleted) {
+  Core dev;
+  Driver d(dev, config());
+  EXPECT_EQ(d.loads(), 0U);
+  ASSERT_TRUE(d.load().has_value());
+  EXPECT_EQ(d.loads(), 1U);
+  EXPECT_CALL(dev, csr_read32(csr::kId.addr())).WillOnce(Return(0)).RetiresOnSaturation();
+  ASSERT_FALSE(d.load().has_value());
+  EXPECT_EQ(d.loads(), 1U);
+  EXPECT_CALL(dev, csr_read32(csr::kResetSeen.addr()))
+      .WillOnce(Return(1))
+      .WillOnce(Return(0))
+      .RetiresOnSaturation();
+  ASSERT_TRUE(d.load().has_value());
+  EXPECT_EQ(d.loads(), 2U);
+}
+
+// audit/21 B3: a load zeroes the ring and enables it at entry 0 again. A consumer that keeps its
+// index waits on zeroed slots without an error; restart() reads the new run from entry 0.
+TEST(Driver, AConsumerReadsTheRingAgainFromEntry0OnlyAfterARestart) {
+  Core dev;
+  auto region = hft::RingRegion::create(kLog2);
+  ASSERT_TRUE(region);
+  ON_CALL(dev, event_ring_memory()).WillByDefault([&region] { return region->bytes(); });
+  const auto entry = [&region](uint64_t k, uint64_t seq) {  // the core writes entry k
+    hft::desc::EosEntry e{};
+    e.seq = seq;
+    e.ring_idx = static_cast<uint32_t>(k);
+    e.kind = static_cast<uint8_t>(hft::desc::Kind::EOS);
+    e.ctrl0 = e.ctrl1 = hft::desc::kVersion | hft::desc::kCtrlPhase;  // first pass
+    const auto bytes = std::bit_cast<std::array<std::byte, hft::desc::kEntryBytes>>(e);
+    std::ranges::copy(bytes, region->bytes().subspan(k * hft::desc::kEntryBytes).begin());
+  };
+  Driver d(dev, config());
+  ASSERT_TRUE(d.load().has_value());
+  auto ring = hft::EventRing::create(dev, kLog2);
+  ASSERT_TRUE(ring);
+  hft::Entry e;
+  for (uint64_t k = 0; k < 3; ++k) {
+    entry(k, 100 + k);
+    ASSERT_EQ(ring->poll(e), true);
+  }
+  ASSERT_TRUE(d.load().has_value());  // after a reset
+  EXPECT_EQ(d.loads(), 2U);
+  entry(0, 200);
+  for (int i = 0; i < 100; ++i) ASSERT_EQ(ring->poll(e), false) << "the old index waits on slot 3";
+  ring->restart();
+  ASSERT_EQ(ring->poll(e), true);
+  EXPECT_EQ(e.as<hft::desc::EosEntry>().seq, 200U);
+  EXPECT_EQ(e.ring_idx(), 0U);
 }
 
 // The snapshot protocol: no snapshot register is read before STATS_SEQ changed (here after two

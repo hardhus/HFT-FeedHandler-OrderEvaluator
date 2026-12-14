@@ -58,7 +58,10 @@ Result<void> Driver::load() {
   const unsigned attempts = std::max(options_.load_attempts, 1U);
   for (unsigned i = 0; i < attempts; ++i) {
     if (auto r = load_once(); !r) return r;
-    if (csr::ResetSeen::get(csr::read(*dev_, csr::kResetSeen)) == 0) return {};
+    if (csr::ResetSeen::get(csr::read(*dev_, csr::kResetSeen)) == 0) {
+      ++loads_;
+      return {};
+    }
   }
   return fail(Error::Code::kResetDuringLoad, csr::kResetSeen.addr(), 1);
 }

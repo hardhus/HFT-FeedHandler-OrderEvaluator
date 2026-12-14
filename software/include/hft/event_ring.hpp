@@ -107,6 +107,16 @@ class EventRing {
   // addr = the low 32 bits of the entry's index, value = what was read).
   Result<bool> poll(Entry& out);
 
+  // After every Driver::load(), which zeroed the memory and enabled the ring at entry 0: index 0,
+  // nothing pending for CONS_IDX, the error and the counts forgotten (decision 14). A consumer that
+  // keeps its old index waits on zeroed slots forever, without an error (audit/21 B3).
+  void restart() {
+    idx_ = 0;
+    pending_ = 0;
+    error_.reset();
+    stats_ = {};
+  }
+
   [[nodiscard]] uint64_t index() const { return idx_; }  // the next entry
   [[nodiscard]] uint32_t update_every() const { return update_every_; }
   [[nodiscard]] const RingStats& stats() const { return stats_; }

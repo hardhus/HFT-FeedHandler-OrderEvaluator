@@ -328,6 +328,45 @@ TEST(EventRing, CountsEntriesByKindAndTheOverflowFlag) {
   EXPECT_EQ(s.count(desc::Kind::RISK_REJECT), 3U);
 }
 
+// After a load the ring starts again at entry 0 in zeroed memory (decision 14): restart() takes it
+// from there, with nothing pending for CONS_IDX, no error kept and the counts of the new run only.
+TEST(EventRing, RestartStartsAgainAtEntry0AndForgetsTheRun) {
+  constexpr uint64_t kFrom = uint64_t{2} * kN;  // a ring two passes on
+  Ring<StrictMock<MockDevice>> ring;
+  EventRing r = make(ring.dev(), {.update_every = 4, .start = kFrom});
+  {
+    InSequence seq;
+    EXPECT_CALL(ring.dev(), csr_write32(csr::kConsIdx.addr(), kFrom + 4));
+    EXPECT_CALL(ring.dev(), csr_write32(csr::kConsIdx.addr(), 4U));  // 4 after the restart, not 2
+  }
+  Entry e;
+  for (uint64_t k = kFrom; k < kFrom + 6; ++k) {
+    ring.write(k, desc::Kind::ITCH, -1, desc::kFlag_overflow_before);
+    ASSERT_EQ(r.poll(e), true);
+  }
+  Image bad = image(kFrom + 6, kLog2, desc::Kind::EOS);
+  bad[kCtrl1] = std::byte{desc::kCtrlPhase | 2};
+  ring.write_image(kFrom + 6, bad);
+  ASSERT_FALSE(r.poll(e).has_value());
+
+  std::ranges::fill(ring.memory(), std::byte{0});  // the load
+  r.restart();
+  EXPECT_EQ(r.index(), 0U);
+  EXPECT_EQ(r.stats().entries, 0U);
+  EXPECT_EQ(r.stats().overflow_before, 0U);
+  EXPECT_EQ(r.stats().count(desc::Kind::ITCH), 0U);
+  EXPECT_EQ(r.poll(e), false);
+  for (uint64_t k = 0; k < 4; ++k) {
+    ring.write(k, desc::Kind::GAP);
+    ASSERT_EQ(r.poll(e), true) << k;
+    EXPECT_EQ(e.ring_idx(), k);
+  }
+  EXPECT_EQ(r.stats().entries, 4U);
+  EXPECT_EQ(r.stats().count(desc::Kind::GAP), 4U);
+  EXPECT_EQ(r.stats().count(desc::Kind::ITCH), 0U);
+  EXPECT_EQ(r.stats().overflow_before, 0U);
+}
+
 TEST(EventRingEntry, ReadsTheCommonFieldsAndCastsToItsKind) {
   Quiet ring;
   EventRing r = make(ring.dev());

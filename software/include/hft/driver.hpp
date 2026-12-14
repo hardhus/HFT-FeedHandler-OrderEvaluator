@@ -54,6 +54,11 @@ class Driver {
   // cfg_epoch (8 bits, wraps): 1 after a load.
   [[nodiscard]] uint8_t cfg_epoch() const { return epoch_; }
 
+  // The loads that completed. Each one zeroed the ring memory and enabled the ring again at entry
+  // 0: restart every EventRing on it after a load (audit/21 decision 3). After a failed load the
+  // ring's state is unknown; load again before reading it.
+  [[nodiscard]] uint64_t loads() const { return loads_; }
+
   // The STATS snapshot protocol (core README "Counters and snapshot"; one software owner): read
   // STATS_SEQ, write STATS_CTRL.snapshot, read STATS_SEQ until it changes (kTimeout after
   // limits.poll_reads reads, with the value it kept), then every snapshot register in address
@@ -81,6 +86,7 @@ class Driver {
   Config config_;
   DriverOptions options_;
   uint8_t epoch_ = 0;
+  uint64_t loads_ = 0;
   std::optional<uint32_t> late_seq_;  // STATS_SEQ a timed-out snapshot request left unchanged
 };
 
