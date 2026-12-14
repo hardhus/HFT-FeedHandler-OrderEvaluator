@@ -1,6 +1,7 @@
 // ReplayDevice on the scenario firmware/tb/common/replay_vectors.py writes (audit/19 S4): every
 // entry in memory as the Python ring model stamps it (expect_ring), byte for byte, through the
-// wrap. A plain reader stands in for the host (the consumer is C2's): it zeroes the ring, plays the
+// wrap. A test of the device: a plain reader stands in for the host (hft::EventRing has its own
+// scenario on this device, event_ring_replay_test.cpp): it zeroes the ring, plays the
 // script's CSR steps, reads each entry once the device has written it whole, and writes CONS_IDX
 // every `update_every` entries. With update_every = N the ring fills and the device waits. While an
 // entry is torn its two ctrl bytes differ; after the wrap the stale line still holds the first
