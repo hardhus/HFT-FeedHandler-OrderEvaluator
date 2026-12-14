@@ -170,6 +170,7 @@ inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_OFFSET)), Access::kRea
     kRuleOffset{};
 inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_COMMIT)), Access::kWrite> kRuleCommit{};
 inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_ARM)), Access::kWrite> kRuleArm{};
+inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_DISARM)), Access::kWrite> kRuleDisarm{};
 inline constexpr Reg<at(offsetof(hft_csr_t, STRATEGY.RULE_STATUS)), Access::kRead> kRuleStatus{};
 using RuleSelIdx = Field<HFT_CSR__STRATEGY__RULE_SEL__IDX_bm, HFT_CSR__STRATEGY__RULE_SEL__IDX_bp>;
 using RuleEnable =
@@ -191,6 +192,8 @@ using RuleCommit =
     Field<HFT_CSR__STRATEGY__RULE_COMMIT__COMMIT_bm, HFT_CSR__STRATEGY__RULE_COMMIT__COMMIT_bp>;
 using RuleArmMask =
     Field<HFT_CSR__STRATEGY__RULE_ARM__MASK_bm, HFT_CSR__STRATEGY__RULE_ARM__MASK_bp>;
+using RuleDisarmMask =
+    Field<HFT_CSR__STRATEGY__RULE_DISARM__MASK_bm, HFT_CSR__STRATEGY__RULE_DISARM__MASK_bp>;
 using RuleStatusError =
     Field<HFT_CSR__STRATEGY__RULE_STATUS__ERROR_bm, HFT_CSR__STRATEGY__RULE_STATUS__ERROR_bp>;
 
@@ -200,8 +203,24 @@ inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_OUCH)), Access::kReadWrite> kT
 inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_COMMIT)), Access::kWrite> kTxCommit{};
 inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_USERREF_NEXT)), Access::kWrite> kTxUserrefNext{};
 inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_STATUS)), Access::kRead> kTxStatus{};
+// The UserRefNum the next order takes, 0 once none is left: a command, answered in bus order.
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_USERREF)), Access::kRead> kTxUserref{};
 inline constexpr Reg<at(offsetof(hft_csr_t, TX.TX_TEMPLATE_TAIL)), Access::kReadWrite>
     kTxTemplateTail{};
+// The mailbox: one host order, field by field (stock and ClOrdID bytes in wire order, the first
+// byte in [31:24]); MBOX_SEND (posted) copies it into the FIFO, MBOX_SPACE is how many sends fit.
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.MBOX_SIDE)), Access::kReadWrite> kMboxSide{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.MBOX_QTY)), Access::kReadWrite> kMboxQty{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.MBOX_PRICE)), Access::kReadWrite> kMboxPrice{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.MBOX_LOCATE)), Access::kReadWrite> kMboxLocate{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.MBOX_STOCK_0)), Access::kReadWrite> kMboxStock0{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.MBOX_STOCK_1)), Access::kReadWrite> kMboxStock1{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.MBOX_TIF)), Access::kReadWrite> kMboxTif{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.MBOX_CLORDID_TAIL)), Access::kReadWrite>
+    kMboxClordidTail{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.MBOX_SEND)), Access::kWrite> kMboxSend{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.MBOX_SPACE)), Access::kRead> kMboxSpace{};
+inline constexpr Reg<at(offsetof(hft_csr_t, TX.MBOX_STATUS)), Access::kRead> kMboxStatus{};
 using TxCtrlTxEn = Field<HFT_CSR__TX__TX_CTRL__TX_EN_bm, HFT_CSR__TX__TX_CTRL__TX_EN_bp>;
 using TxOuchDisplay = Field<HFT_CSR__TX__TX_OUCH__DISPLAY_bm, HFT_CSR__TX__TX_OUCH__DISPLAY_bp>;
 using TxOuchCapacity = Field<HFT_CSR__TX__TX_OUCH__CAPACITY_bm, HFT_CSR__TX__TX_OUCH__CAPACITY_bp>;
@@ -217,6 +236,12 @@ using TxUserrefIgnored =
     Field<HFT_CSR__TX__TX_STATUS__USERREF_IGNORED_bm, HFT_CSR__TX__TX_STATUS__USERREF_IGNORED_bp>;
 using TxTemplateTail =
     Field<HFT_CSR__TX__TX_TEMPLATE_TAIL__BYTES_bm, HFT_CSR__TX__TX_TEMPLATE_TAIL__BYTES_bp>;
+using MboxClordidTail =
+    Field<HFT_CSR__TX__MBOX_CLORDID_TAIL__BYTES_bm, HFT_CSR__TX__MBOX_CLORDID_TAIL__BYTES_bp>;
+using MboxSend = Field<HFT_CSR__TX__MBOX_SEND__SEND_bm, HFT_CSR__TX__MBOX_SEND__SEND_bp>;
+using MboxSpace = Field<HFT_CSR__TX__MBOX_SPACE__SPACE_bm, HFT_CSR__TX__MBOX_SPACE__SPACE_bp>;
+using MboxDropped =
+    Field<HFT_CSR__TX__MBOX_STATUS__DROPPED_bm, HFT_CSR__TX__MBOX_STATUS__DROPPED_bp>;
 
 // Counters
 inline constexpr Counter64<at(offsetof(hft_csr_t, GLOBAL.TS_SNAPSHOT))> kTsSnapshot{};
@@ -307,7 +332,7 @@ using RuleArmedBits =
     Field<HFT_CSR__STRATEGY__RULE_ARMED__ARMED_bm, HFT_CSR__STRATEGY__RULE_ARMED__ARMED_bp>;
 
 // Arrays. A filter is reached by a constant index (a larger one does not compile); the words of
-// TX_TEMPLATE and the two bitmaps are written whole.
+// TX_TEMPLATE, MBOX_CLORDID and the two bitmaps are written whole.
 inline constexpr std::size_t kFilterCount = std::extent_v<decltype(hft_csr__NET_t::FILTER)>;
 template <std::size_t I>
   requires(I < kFilterCount)
@@ -319,6 +344,9 @@ inline constexpr Reg<at(offsetof(hft_csr_t, NET.FILTER[I].PORT_EN)), Access::kRe
 inline constexpr Array<at(offsetof(hft_csr_t, TX.TX_TEMPLATE)),
                        std::extent_v<decltype(hft_csr__TX_t::TX_TEMPLATE)>, Access::kReadWrite>
     kTxTemplate{};
+inline constexpr Array<at(offsetof(hft_csr_t, TX.MBOX_CLORDID)),
+                       std::extent_v<decltype(hft_csr__TX_t::MBOX_CLORDID)>, Access::kReadWrite>
+    kMboxClordid{};
 inline constexpr Array<at(offsetof(hft_csr_t, SYMBOL.mem)),
                        std::extent_v<decltype(hft_csr__SYMBOL_t::mem)>, Access::kReadWrite>
     kSymbol{};
