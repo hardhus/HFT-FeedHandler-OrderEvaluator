@@ -6,12 +6,19 @@
 //   6. both commit_busy = 0;
 //   7. with an order path, kill still 1: RISK and RISK_COMMIT, all LOCATE_ALLOW words, BUDGET_ADD,
 //      each rule (RULE_SEL, shadow, RULE_COMMIT, its RULE_STATUS bit) and one RULE_ARM, the TX
-//      template, TX_OUCH and TX_COMMIT (TX_STATUS), TX_USERREF_NEXT (TX_STATUS), tx_en = 1;
-//   8. kill = 0 last.
+//      template, TX_OUCH and TX_COMMIT (TX_STATUS), TX_USERREF_NEXT (TX_STATUS), tx_en (1 unless
+//      set_tx_en(false));
+//   8. kill = 0 last (unless set_kill(true)).
 // Then RESET_SEEN once more: 1 means a reset hit the load, which starts again at step 1.
 //
 // The driver keeps the Config and never reads the configuration back. Without an order path step 7
 // and 8 are skipped and the kill switch stays on. No interrupt: IRQ_RING_IDX is not written.
+//
+// The order path commands (audit/22 S2) change the core while it runs and the kept Config with it,
+// so a later load writes what the core had. Slow path: the core answers RISK, STRATEGY and TX
+// commands only after every MBOX_SEND before them has been decided, and a kill written after one
+// waits for it (core README "Kill switch latency"). kill and tx_en are levels the driver keeps: a
+// load writes tx_en as kept and releases kill only if it was not set.
 #pragma once
 
 #include <cstddef>
@@ -71,6 +78,37 @@ class Driver {
   // limits.counter_reads rounds).
   Result<LiveCounts> live_counts();
 
+  // Order path commands. Each fails with kNoOrderPath (nothing written) without an order path in
+  // the Config, and changes the kept Config only when the core took it.
+  //
+  // RISK_CTRL.kill and TX_CTRL.tx_en: direct levels. A kill rise or a tx_en fall cancels the
+  // orders queued for TX; kill also disarms every rule.
+  Result<void> set_kill(bool on);
+  Result<void> set_tx_en(bool on);
+  [[nodiscard]] bool killed() const { return killed_; }
+  [[nodiscard]] bool tx_enabled() const { return tx_en_; }
+  // The limits and RISK_COMMIT (it also refills the token bucket).
+  Result<void> commit_limits(const RiskLimits& limits);
+  // BUDGET_ADD. The kept budget_add is the total added, saturating at 2^32 - 1 as the core's
+  // budget does; what is left is that minus what the accepted orders spent.
+  Result<void> add_budget(uint32_t n);
+  // Rule n: RULE_SEL, the shadow and RULE_COMMIT, which disarms it (kBadConfig for a field that
+  // does not fit or n >= kRules). A rule RULE_STATUS shows refused never fires: kRuleRefused, and
+  // the kept slot is emptied (a load leaves an empty slot in its reset state, which never fires).
+  Result<void> commit_rule(unsigned n, const Rule& rule);
+  // RULE_ARM and RULE_DISARM. Arming is not kept: a load arms every rule in the Config.
+  Result<void> arm_rules(uint8_t mask);
+  Result<void> disarm_rules(uint8_t mask);
+  // The one LOCATE_ALLOW word that holds locate.
+  Result<void> set_locate_allowed(uint16_t locate, bool allowed);
+  // The template, TX_OUCH and TX_COMMIT. Only while the path is closed (kill = 1 or tx_en = 0):
+  // else kPathOpen and nothing written. kTxRefused when TX_STATUS shows it was not taken (the
+  // core keeps its previous TX configuration, and so does the kept Config).
+  Result<void> commit_tx(const TxConfig& tx);
+  // TX_USERREF_NEXT (kBadConfig for 0). The core takes it only while kill = 1 and no order is
+  // queued: else kUserrefIgnored.
+  Result<void> set_userref_next(uint32_t value);
+
  private:
   Result<void> check_ring_memory();
   Result<void> load_once();
@@ -80,6 +118,9 @@ class Driver {
   Result<void> load_order(const OrderPathConfig& order);
   Result<void> load_rules(const OrderPathConfig& order);
   Result<void> load_tx(const OrderPathConfig& order);
+  Result<void> write_rule(unsigned n, const Rule& rule);
+  Result<void> write_tx(const TxConfig& tx);
+  Result<void> write_userref_next(uint32_t value);
   Result<uint32_t> wait_stats_seq(uint32_t from);
 
   Device* dev_;
@@ -87,6 +128,8 @@ class Driver {
   DriverOptions options_;
   uint8_t epoch_ = 0;
   uint64_t loads_ = 0;
+  bool killed_ = false;  // the levels a load leaves (with an order path)
+  bool tx_en_ = true;
   std::optional<uint32_t> late_seq_;  // STATS_SEQ a timed-out snapshot request left unchanged
 };
 

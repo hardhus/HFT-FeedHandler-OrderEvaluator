@@ -50,6 +50,12 @@ std::string to_string(const Error& e) {
     case Error::Code::kResetDuringLoad:
       what = "the core was reset during every load";
       break;
+    case Error::Code::kNoOrderPath:
+      what = "order path command without an order path";
+      break;
+    case Error::Code::kPathOpen:
+      what = "TX configuration change while the order path is open";
+      break;
     case Error::Code::kRingMemory:
       return std::format("ring memory could not be mapped (errno {}: {}, code {})", e.value,
                          std::generic_category().message(static_cast<int>(e.value)),

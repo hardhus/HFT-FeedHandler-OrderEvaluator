@@ -59,7 +59,8 @@ struct LiveCounter64 {
 
 constexpr uint32_t at(std::size_t offset) { return static_cast<uint32_t>(offset); }
 
-// N 32-bit words 4 bytes apart (a register array, a memory), written whole: no index can leave it.
+// N 32-bit words 4 bytes apart (a register array, a memory), written whole, or (a locate bitmap)
+// the word that holds a 16-bit locate: no index can leave it.
 template <uint32_t Base, std::size_t N, Access A>
 struct Array {
   static constexpr uint32_t kBase = Base;
@@ -372,6 +373,14 @@ void write(Device& dev, Array<Base, N, A> /*array*/,
            std::type_identity_t<std::span<const uint32_t, N>> words) {
   for (std::size_t i = 0; i < N; ++i)
     dev.csr_write32(Base + static_cast<uint32_t>(4 * i), words[i]);
+}
+
+// The word of a 2048-word locate bitmap (bit locate % 32 of word locate / 32) that holds locate.
+template <uint32_t Base, Access A>
+  requires(A != Access::kRead)
+void write_locate_word(Device& dev, Array<Base, 2048, A> /*bitmap*/, uint16_t locate,
+                       uint32_t value) {
+  dev.csr_write32(Base + (4U * static_cast<uint32_t>(locate >> 5U)), value);
 }
 
 template <Readable R>

@@ -34,6 +34,7 @@ inline constexpr unsigned kRingLog2Max = 20;
 class LocateBitmap {
  public:
   void set(uint16_t locate) { words_.at(locate >> 5U) |= 1U << (locate & 31U); }
+  void clear(uint16_t locate) { words_.at(locate >> 5U) &= ~(1U << (locate & 31U)); }
   [[nodiscard]] bool test(uint16_t locate) const {
     return (words_.at(locate >> 5U) >> (locate & 31U) & 1U) != 0;
   }
@@ -141,5 +142,6 @@ struct Config {
 
 // kBadConfig with the register the value would go to, for the first value no register can take.
 Result<void> validate(const Config& config);
+Result<void> validate(const Rule& rule);  // RULE_CTRL's fields
 
 }  // namespace hft

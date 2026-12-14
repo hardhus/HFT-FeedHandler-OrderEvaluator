@@ -24,6 +24,8 @@ struct Error {
     kUserrefIgnored,   // TX_STATUS.userref_ignored after TX_USERREF_NEXT (addr of TX_STATUS, value)
     kResetDuringLoad,  // RESET_SEEN read 1 after every allowed load (addr of RESET_SEEN, 1)
     kRingMemory,       // the ring's memory could not be mapped (addr 0, errno)
+    kNoOrderPath,  // an order path command with no order path in the Config (addr of the register)
+    kPathOpen,     // TX_COMMIT asked while kill = 0 and tx_en = 1 (addr of TX_COMMIT, 0)
     // A ring entry with both phases in that breaks a check (EventRing; addr = the low 32 bits of
     // the entry's index):
     kRingCtrlMismatch,  // the two ctrl bytes differ (value: ctrl0 << 8 | ctrl1)

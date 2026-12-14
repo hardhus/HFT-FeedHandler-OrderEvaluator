@@ -46,6 +46,17 @@ void write_filters(Device& dev, const NetConfig& net, std::index_sequence<I...> 
       ...);
 }
 
+// The limits and RISK_COMMIT.
+void write_limits(Device& dev, const RiskLimits& risk) {
+  csr::write(dev, csr::kMaxQty, risk.max_qty);
+  csr::write(dev, csr::kMaxNotionalLo, lo32(risk.max_notional));
+  csr::write(dev, csr::kMaxNotionalHi, hi32(risk.max_notional));
+  csr::write(dev, csr::kRateRefill, risk.refill);
+  csr::write(dev, csr::kRatePeriod, risk.period);
+  csr::write(dev, csr::kRateBurst, risk.burst);
+  csr::write(dev, csr::kRiskCommit, csr::RiskCommit::put(1));
+}
+
 }  // namespace
 
 Driver::Driver(Device& dev, const Config& config, DriverOptions options)
@@ -105,7 +116,7 @@ Result<void> Driver::load_once() {
   if (!config_.order) return {};
   // 7, 8
   if (auto r = load_order(*config_.order); !r) return r;
-  csr::write(dev, csr::kRiskCtrl, csr::RiskCtrlKill::put(0));
+  if (!killed_) csr::write(dev, csr::kRiskCtrl, csr::RiskCtrlKill::put(0));
   return {};
 }
 
@@ -165,14 +176,7 @@ void Driver::load_feed() {
 
 Result<void> Driver::load_order(const OrderPathConfig& order) {
   Device& dev = *dev_;
-  const RiskLimits& risk = order.risk;
-  csr::write(dev, csr::kMaxQty, risk.max_qty);
-  csr::write(dev, csr::kMaxNotionalLo, lo32(risk.max_notional));
-  csr::write(dev, csr::kMaxNotionalHi, hi32(risk.max_notional));
-  csr::write(dev, csr::kRateRefill, risk.refill);
-  csr::write(dev, csr::kRatePeriod, risk.period);
-  csr::write(dev, csr::kRateBurst, risk.burst);
-  csr::write(dev, csr::kRiskCommit, csr::RiskCommit::put(1));
+  write_limits(dev, order.risk);
   csr::write(dev, csr::kLocateAllow, order.locate_allow.words());
   csr::write(dev, csr::kBudgetAdd, order.budget_add);
   if (auto r = load_rules(order); !r) return r;
@@ -181,37 +185,48 @@ Result<void> Driver::load_order(const OrderPathConfig& order) {
 
 // Only the rules in the config are written; the others keep their reset state (disarmed, error).
 Result<void> Driver::load_rules(const OrderPathConfig& order) {
-  Device& dev = *dev_;
   uint32_t armed = 0;
   for (uint32_t n = 0; n < order.rules.size(); ++n) {
     const std::optional<Rule>& slot = order.rules[n];
     if (!slot) continue;
-    const Rule& r = *slot;
-    csr::write(dev, csr::kRuleSel, csr::RuleSelIdx::put(n));
-    csr::write(
-        dev, csr::kRuleCtrl,
-        csr::RuleEnable::put(r.enable ? 1 : 0) | csr::RuleMsgMask::put(r.msg_mask) |
-            csr::RuleSideMatch::put(r.side_match) | csr::RulePriceGe::put(r.price_ge ? 1 : 0) |
-            csr::RuleActionSide::put(r.action_side) | csr::RuleQtyMin::put(r.qty_min ? 1 : 0) |
-            csr::RulePriceMode::put(r.price_mode ? 1 : 0) | csr::RuleTif::put(r.tif));
-    csr::write(dev, csr::kRuleLocate, r.locate);
-    csr::write(dev, csr::kRuleThreshold, r.threshold);
-    csr::write(dev, csr::kRuleMinShares, r.min_shares);
-    csr::write(dev, csr::kRuleQty, r.qty);
-    csr::write(dev, csr::kRuleOffset, r.offset);
-    csr::write(dev, csr::kRuleCommit, csr::RuleCommit::put(1));
-    if ((csr::RuleStatusError::get(csr::read(dev, csr::kRuleStatus)) >> n & 1U) != 0) {
-      return fail(Error::Code::kRuleRefused, csr::kRuleStatus.addr(), n);
-    }
+    if (auto r = write_rule(n, *slot); !r) return r;
     armed |= 1U << n;
   }
-  if (armed != 0) csr::write(dev, csr::kRuleArm, csr::RuleArmMask::put(armed));
+  if (armed != 0) csr::write(*dev_, csr::kRuleArm, csr::RuleArmMask::put(armed));
+  return {};
+}
+
+// RULE_SEL, the shadow, RULE_COMMIT and the rule's RULE_STATUS bit.
+Result<void> Driver::write_rule(unsigned n, const Rule& r) {
+  Device& dev = *dev_;
+  csr::write(dev, csr::kRuleSel, csr::RuleSelIdx::put(n));
+  csr::write(dev, csr::kRuleCtrl,
+             csr::RuleEnable::put(r.enable ? 1 : 0) | csr::RuleMsgMask::put(r.msg_mask) |
+                 csr::RuleSideMatch::put(r.side_match) | csr::RulePriceGe::put(r.price_ge ? 1 : 0) |
+                 csr::RuleActionSide::put(r.action_side) | csr::RuleQtyMin::put(r.qty_min ? 1 : 0) |
+                 csr::RulePriceMode::put(r.price_mode ? 1 : 0) | csr::RuleTif::put(r.tif));
+  csr::write(dev, csr::kRuleLocate, r.locate);
+  csr::write(dev, csr::kRuleThreshold, r.threshold);
+  csr::write(dev, csr::kRuleMinShares, r.min_shares);
+  csr::write(dev, csr::kRuleQty, r.qty);
+  csr::write(dev, csr::kRuleOffset, r.offset);
+  csr::write(dev, csr::kRuleCommit, csr::RuleCommit::put(1));
+  if ((csr::RuleStatusError::get(csr::read(dev, csr::kRuleStatus)) >> n & 1U) != 0) {
+    return fail(Error::Code::kRuleRefused, csr::kRuleStatus.addr(), n);
+  }
   return {};
 }
 
 Result<void> Driver::load_tx(const OrderPathConfig& order) {
+  if (auto r = write_tx(order.tx); !r) return r;
+  if (auto r = write_userref_next(order.userref_next); !r) return r;
+  csr::write(*dev_, csr::kTxCtrl, csr::TxCtrlTxEn::put(tx_en_ ? 1 : 0));
+  return {};
+}
+
+// The template, TX_OUCH, TX_COMMIT and TX_STATUS.
+Result<void> Driver::write_tx(const TxConfig& tx) {
   Device& dev = *dev_;
-  const TxConfig& tx = order.tx;
   const std::span<const uint8_t> tmpl(tx.tmpl);
   std::array<uint32_t, decltype(csr::kTxTemplate)::kSize> words{};
   for (std::size_t i = 0; i < words.size(); ++i) words[i] = wire_word(tmpl.subspan(4 * i, 4));
@@ -225,12 +240,98 @@ Result<void> Driver::load_tx(const OrderPathConfig& order) {
       csr::TxCfgValid::get(status) == 0 || csr::TxCfgRefused::get(status) != 0) {
     return fail(Error::Code::kTxRefused, csr::kTxStatus.addr(), status);
   }
-  csr::write(dev, csr::kTxUserrefNext, order.userref_next);
+  return {};
+}
+
+Result<void> Driver::write_userref_next(uint32_t value) {
+  Device& dev = *dev_;
+  csr::write(dev, csr::kTxUserrefNext, value);
   if (const uint32_t status = csr::read(dev, csr::kTxStatus);
       csr::TxUserrefIgnored::get(status) != 0) {
     return fail(Error::Code::kUserrefIgnored, csr::kTxStatus.addr(), status);
   }
-  csr::write(dev, csr::kTxCtrl, csr::TxCtrlTxEn::put(1));
+  return {};
+}
+
+Result<void> Driver::set_kill(bool on) {
+  if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kRiskCtrl.addr(), 0);
+  csr::write(*dev_, csr::kRiskCtrl, csr::RiskCtrlKill::put(on ? 1 : 0));
+  killed_ = on;
+  return {};
+}
+
+Result<void> Driver::set_tx_en(bool on) {
+  if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kTxCtrl.addr(), 0);
+  csr::write(*dev_, csr::kTxCtrl, csr::TxCtrlTxEn::put(on ? 1 : 0));
+  tx_en_ = on;
+  return {};
+}
+
+Result<void> Driver::commit_limits(const RiskLimits& limits) {
+  if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kRiskCommit.addr(), 0);
+  write_limits(*dev_, limits);
+  config_.order->risk = limits;
+  return {};
+}
+
+Result<void> Driver::add_budget(uint32_t n) {
+  if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kBudgetAdd.addr(), 0);
+  csr::write(*dev_, csr::kBudgetAdd, n);
+  uint32_t& total = config_.order->budget_add;
+  total = n > UINT32_MAX - total ? UINT32_MAX : total + n;
+  return {};
+}
+
+Result<void> Driver::commit_rule(unsigned n, const Rule& rule) {
+  if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kRuleCommit.addr(), 0);
+  if (n >= kRules) return fail(Error::Code::kBadConfig, csr::kRuleSel.addr(), n);
+  if (auto r = validate(rule); !r) return r;
+  std::optional<Rule>& slot = config_.order->rules.at(n);
+  if (auto r = write_rule(n, rule); !r) {
+    slot.reset();
+    return r;
+  }
+  slot = rule;
+  return {};
+}
+
+Result<void> Driver::arm_rules(uint8_t mask) {
+  if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kRuleArm.addr(), 0);
+  csr::write(*dev_, csr::kRuleArm, csr::RuleArmMask::put(mask));
+  return {};
+}
+
+Result<void> Driver::disarm_rules(uint8_t mask) {
+  if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kRuleDisarm.addr(), 0);
+  csr::write(*dev_, csr::kRuleDisarm, csr::RuleDisarmMask::put(mask));
+  return {};
+}
+
+Result<void> Driver::set_locate_allowed(uint16_t locate, bool allowed) {
+  if (!config_.order) return fail(Error::Code::kNoOrderPath, decltype(csr::kLocateAllow)::kBase, 0);
+  LocateBitmap& bitmap = config_.order->locate_allow;
+  if (allowed) {
+    bitmap.set(locate);
+  } else {
+    bitmap.clear(locate);
+  }
+  csr::write_locate_word(*dev_, csr::kLocateAllow, locate, bitmap.words()[locate >> 5U]);
+  return {};
+}
+
+Result<void> Driver::commit_tx(const TxConfig& tx) {
+  if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kTxCommit.addr(), 0);
+  if (!killed_ && tx_en_) return fail(Error::Code::kPathOpen, csr::kTxCommit.addr(), 0);
+  if (auto r = write_tx(tx); !r) return r;
+  config_.order->tx = tx;
+  return {};
+}
+
+Result<void> Driver::set_userref_next(uint32_t value) {
+  if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kTxUserrefNext.addr(), 0);
+  if (value == 0) return fail(Error::Code::kBadConfig, csr::kTxUserrefNext.addr(), 0);
+  if (auto r = write_userref_next(value); !r) return r;
+  config_.order->userref_next = value;
   return {};
 }
 
