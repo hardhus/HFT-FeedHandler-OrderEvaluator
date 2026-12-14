@@ -12,7 +12,7 @@ The project runs in simulation only; no FPGA board is required. Every command go
 | Raspberry Pi 5 (64-bit Pi OS) | Second Linux target (arm64); later the isolated-core host for C++ | Same flow as WSL |
 | Any other x86_64/arm64 Debian or Ubuntu | Same flow as WSL | |
 
-Pinned tool versions live in [`tools.env`](../tools.env), the C++ side's libraries (GoogleTest) in
+Pinned tool versions live in [`tools.env`](../tools.env), the C++ side's libraries (GoogleTest, Google Benchmark) in
 [`software/deps.env`](../software/deps.env), and Python dependencies in `pyproject.toml` and `uv.lock`. The two
 `.env` files are separate on purpose: `tools.env` enters every simulation build's hash (see below), and a C++ library
 bump must not rebuild the RTL tests. Everything is installed inside the repo (`.tools/`, `.venv/`), and nothing is
@@ -168,6 +168,10 @@ the WSL disk is much faster than `/mnt/d`, see `.env.example`):
   After C1 (1003 tests, `just cpp-san` and `just cosim` with 128 and 127 C++ tests): the x64 `ci` job about 39
   minutes and the arm64 one about 25; the Pi 15 plus 14, WSL 34 plus 21. The C1 mutation gate
   (`audit/c1-mutasyon/s7_mut.py`, 28 mutants) takes about 25 minutes on WSL, 6 of them for its co-simulation mutant.
+  After C2 (1010 tests, `just cpp-san` and `just cosim` with 163 and 162 C++ tests): the x64 `ci` job about 42
+  minutes and the arm64 one about 38; the Pi 15 plus 14, WSL 30 plus 20. The C2 mutation gate
+  (`audit/c2-mutasyon/s7_mut.py`, 33 mutants) takes about 30 minutes on WSL; build its co-simulation once first
+  (`HFT_BUILD_DIR=$PWD/build/c2-mut just cosim`), so no mutant waits on a first Verilator build.
 - **Every run has a seed.** Each test prints a line such as
   `[hft] reset_sync seed=1302067203 build=reset_sync_33b5cad549 ... (rerun: HFT_SEED=1302067203)`.
   The seed drives cocotb's `random` and Verilator's randomized initial state (`--x-initial unique`): flops without a
@@ -300,20 +304,30 @@ Open waveforms with GTKWave or Surfer. Both ship with OSS CAD Suite and open thr
 
 The host side (`software/`, see [`software/README.md`](../software/README.md)) is one CMake project; its tests run
 through ctest and need no simulator:
-- **unit** (`tests/unit/`): the vector reader, `ReplayDevice`, the CSR layer, the configuration and the driver's
-  error paths on `MockDevice` (GoogleMock), GoogleTest;
+- **unit** (`tests/unit/`): the vector reader, `ReplayDevice`, the CSR layer, the configuration, the driver's
+  error paths on `MockDevice` (GoogleMock), `RingRegion` and `EventRing`'s mechanics on hand-written entries,
+  GoogleTest;
 - **replay** (`tests/replay/`): the scenarios the Python side writes from its models, played by `ReplayDevice`:
-  the ring (`replay_vectors.py`: wrap, torn entries, a full ring, the host's ring rules) and the driver
-  (`driver_vectors.py`: each configuration's whole load sequence, and the counters);
+  the ring (`replay_vectors.py`: wrap, torn entries, a full ring, the host's ring rules), the driver
+  (`driver_vectors.py`: each configuration's whole load sequence, and the counters) and `EventRing`
+  (`ring_vectors.py`: four passes of every kind, read at eight paces, byte for byte);
 - **no exceptions** (`lib.no_exceptions.*`): each `libhft` source compiled once more with `-fno-exceptions`;
 - **features** (`tests/features/`): `include/hft/features.hpp` compiled with each feature removed, one below the
   version it needs and at exactly it, so every check is shown to stop the build.
 
-`just cpp` writes the replay and driver vectors, builds in Release and runs them in seconds; arguments go to ctest
+`just cpp` writes the replay, driver and ring vectors, builds in Release and runs them in seconds; arguments go to ctest
 (`just cpp -R Replay`, `just cpp --output-on-failure`). `just cpp-san` builds every target, GoogleTest included,
 in Debug with `-fsanitize=address,undefined -fno-sanitize-recover=all` and `-D_GLIBCXX_ASSERTIONS`, and adds the
 sanitizer test (`tests/san/`): a heap overflow, a signed overflow and a vector index past the end must each stop
 the program with its own tool's message. `just ci` runs `cpp-san`; `just cosim` runs the plain tests as well.
+
+Benchmarks (`software/bench/`, Google Benchmark) are built by every one of these builds and run only by `just
+bench`: always Release, in `$HFT_BUILD_DIR/bench`, with the results also in `results.json`. The recipe fails when a
+benchmark's own check failed (the program itself exits 0 then). Their numbers are not a gate; WSL's are noisy, and
+the Pi warns that CPU frequency scaling is on. After C2, `EventRing::poll()` on warm memory (rings of 2^6, 2^12 and
+2^16 entries, `CONS_IDX` every N/4 entries; with one every entry in brackets): on the Pi 5 about 23 ns for a ready
+entry at every size (25), on WSL 13, 13 and 17 ns (14, 14, 18); an idle poll about 11 ns on both. On a board each
+entry arrives by DMA and its first read can miss the cache, so these are the consumer's floor.
 
 `just doctor` checks the compiler CMake will use (`$CXX`, else `g++`) against `features.hpp`. Ubuntu 24.04 ships
 GCC 13: install `g++-14` and set `CC=gcc-14 CXX=g++-14` (CI does this). Debian 13 and the Pi's OS have GCC 14.
@@ -331,7 +345,9 @@ same `hft::Device` interface (`software/include/hft/device.hpp`) a board will im
 - The smoke test (`software/tests/cosim/smoke_test.cpp`) runs a vector file that
   `firmware/tb/common/cosim_vectors.py` writes from the Python models: a configuration `hft::Driver` loads (the
   software contract after reset, on a ring memory full of stale bytes), packets that fire a rule, a bad FCS, a duplicate, a host order through the mailbox, and every expected ring entry, TX
-  frame and snapshot counter; the snapshots are the driver's. The C++ side only executes and compares; it has no golden model of its own. The
+  frame and snapshot counter; the snapshots are the driver's, and `hft::EventRing` reads the ring with a
+  `CONS_IDX` write every second entry, so the RTL gets them. At the end its count must equal `RING_WRITTEN` and
+  `RING_COMMIT_ENTRIES`, and `CONS_IDX` must read back the last index it reported. The C++ side only executes and compares; it has no golden model of its own. The
   timestamps the models cannot predict are listed as masked fields and checked for order and range instead.
   `tb/selftest/test_cosim_vectors.py` checks the generator.
 - `just cosim` writes the vectors into `build/cosim/`, configures `software/` with `HFT_COSIM=ON` (Verilator's

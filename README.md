@@ -38,7 +38,7 @@ for the RTL rules.
 | `firmware/constraints/` | Netlist-driven CDC constraints (`cdc.tcl`) |
 | `firmware/lint/` | Verilator waivers and Verible format flags |
 | `scripts/` | Bootstrap, setup and doctor scripts; `gen_csr.sh` (PeakRDL) |
-| `software/` | C++ host side ([`software/README.md`](software/README.md)): the host library `libhft` (`lib/`, `include/hft/`: the `hft::Device` interface, typed CSR access, the driver), generated headers (`include/gen/`: CSR map, ring descriptors), the test devices (`devices/`: `ReplayDevice`, the Verilator `SimDevice`, `MockDevice`, their shared vector reader) and the GoogleTest suites (`tests/`) |
+| `software/` | C++ host side ([`software/README.md`](software/README.md)): the host library `libhft` (`lib/`, `include/hft/`: the `hft::Device` interface, typed CSR access, the driver, the event ring consumer), generated headers (`include/gen/`: CSR map, ring descriptors), the test devices (`devices/`: `ReplayDevice`, the Verilator `SimDevice`, `MockDevice`, their shared vector reader), the GoogleTest suites (`tests/`) and the benchmarks (`bench/`) |
 
 ## Stack
 
@@ -217,6 +217,21 @@ F9 closes the RTL round; the C++ host side comes next.
   - 28 mutants in the phase's gate, each caught by a named test (more while the steps were written).
   - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (1003 tests, 2 long ones,
     `just cpp-san` and `just cosim` with 128 and 127 C++ tests).
+- **C2, event ring consumer:** `hft::EventRing` in `libhft` ([`software/`](software/README.md#the-host-library)).
+  - Busy-poll by the core's ring protocol: an entry is taken when both 64-byte lines show the pass's phase, then
+    checked (equal ctrl bytes, version, `ring_idx`, kind); a broken check is an error it keeps returning.
+    `CONS_IDX` every N/4 entries by default; counts by kind and of `overflow_before`. No allocation, exception or
+    virtual call on the hot path but the `CONS_IDX` write. After every load the consumer restarts at entry 0.
+  - `hft::RingRegion`: page-aligned, zeroed, prefaulted ring memory, used by the test devices and the benchmarks.
+  - Tested on hand-written entries (both lines, the wrap, each check, the 2^32 boundary of `ring_idx`), on a
+    scenario from the Python ring model (four passes, every kind, both loss flags, torn entries both ways) read
+    byte for byte at eight paces, and in the co-simulation, where it reads `HFT_Core`'s ring and its count must
+    match the core's counters and `CONS_IDX`.
+  - Google Benchmark pinned; `just bench` measures `poll()` (not a gate). On warm memory a ready entry takes about
+    23 ns on the Pi 5 and 13 to 17 ns on WSL, an idle poll about 11 ns on both.
+  - 33 mutants in the phase's gate, each caught by a named test; C1's gate (28) and C0's lint gate (7) pass again.
+  - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (1010 tests, 2 long ones,
+    `just cpp-san` and `just cosim` with 163 and 162 C++ tests).
 
 ## Latency
 
