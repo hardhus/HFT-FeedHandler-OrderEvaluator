@@ -62,6 +62,12 @@ std::string to_string(const Error& e) {
     case Error::Code::kOrderTableFull:
       what = "order slot still held by a pending order";
       break;
+    case Error::Code::kRingWriteError:
+      what = "ring entry write failed (BRESP)";
+      break;
+    case Error::Code::kNotCaughtUp:
+      what = "reconcile end before the consumer reached its index";
+      break;
     case Error::Code::kRingMemory:
       return std::format("ring memory could not be mapped (errno {}: {}, code {})", e.value,
                          std::generic_category().message(static_cast<int>(e.value)),

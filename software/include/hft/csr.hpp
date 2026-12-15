@@ -131,6 +131,7 @@ inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_BASE_HI)), Access::kReadWr
 inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_SIZE_LOG2)), Access::kReadWrite>
     kRingSizeLog2{};
 inline constexpr Reg<at(offsetof(hft_csr_t, RING.CONS_IDX)), Access::kReadWrite> kConsIdx{};
+inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_DONE_IDX)), Access::kRead> kRingDoneIdx{};
 inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_STATUS)), Access::kRead> kRingStatus{};
 inline constexpr Reg<at(offsetof(hft_csr_t, RING.RING_BUSY)), Access::kRead> kRingBusy{};
 using RingCtrlEnable =

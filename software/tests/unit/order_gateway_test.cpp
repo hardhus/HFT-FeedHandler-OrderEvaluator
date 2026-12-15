@@ -10,16 +10,23 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <initializer_list>
+#include <map>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "gen/event_desc.h"
+#include "hft/config.hpp"
 #include "hft/csr.hpp"
 #include "hft/device.hpp"
+#include "hft/driver.hpp"
 #include "hft/error.hpp"
 #include "hft/event_ring.hpp"
 #include "hft/ring_region.hpp"
@@ -39,8 +46,8 @@ namespace csr = hft::csr;
 
 constexpr uint32_t kClordidBase = decltype(csr::kMboxClordid)::kBase;
 
-OrderGateway gateway(hft::Device& dev, std::string_view prefix = "AB") {
-  auto g = OrderGateway::create(dev, {.prefix = prefix});
+OrderGateway gateway(hft::Device& dev, std::string_view prefix = "AB", unsigned settle_tries = 3) {
+  auto g = OrderGateway::create(dev, {.prefix = prefix, .settle_tries = settle_tries});
   if (!g) throw std::runtime_error("create: " + hft::to_string(g.error()));
   return std::move(*g);
 }
@@ -187,7 +194,48 @@ constexpr unsigned kRingLog2 = 6;
 // as the core would, read back through EventRing.
 class Core {
  public:
-  Core() : region_(make_region()), ring_(make_ring(dev_, region_)), gw_(gateway(dev_)) {}
+  Core()
+      : region_(make_region()),
+        ring_(make_ring(dev_, region_, regs_)),
+        gw_(gateway(dev_)),
+        driver_(dev_, order_path()) {}
+
+  // Reads of addr give values in turn, the last one from then on; other registers read 0, but
+  // STATS_SEQ, which changes at every read (each snapshot lands at once). Every access is logged.
+  struct Regs {
+    std::map<uint32_t, std::deque<uint32_t>> script;
+    uint32_t stats_seq = 0;
+    std::vector<std::tuple<char, uint32_t, uint32_t>> log;  // 'r' or 'w', addr, value
+    uint32_t read(uint32_t addr) {
+      uint32_t v = 0;
+      if (addr == csr::kStatsSeq.addr()) {
+        v = ++stats_seq;
+      } else if (const auto it = script.find(addr); it != script.end() && !it->second.empty()) {
+        v = it->second.front();
+        if (it->second.size() > 1) it->second.pop_front();
+      }
+      log.emplace_back('r', addr, v);
+      return v;
+    }
+  };
+  void script(uint32_t addr, std::initializer_list<uint32_t> values) {
+    regs_.script[addr] = std::deque<uint32_t>(values);
+  }
+  // The position in the log of the first access of a kind to addr (and value), or SIZE_MAX.
+  std::size_t first(char kind, uint32_t addr, std::optional<uint32_t> value = {}) const {
+    for (std::size_t i = 0; i < regs_.log.size(); ++i) {
+      const auto& [k, a, v] = regs_.log[i];
+      if (k == kind && a == addr && (!value || v == *value)) return i;
+    }
+    return SIZE_MAX;
+  }
+  std::vector<uint32_t> writes(uint32_t addr) const {
+    std::vector<uint32_t> out;
+    for (const auto& [k, a, v] : regs_.log)
+      if (k == 'w' && a == addr) out.push_back(v);
+    return out;
+  }
+  hft::Driver& driver() { return driver_; }
 
   OrderGateway& gw() { return gw_; }
   hft::OrderId send() {
@@ -272,8 +320,19 @@ class Core {
     if (!r) throw std::runtime_error("ring region");
     return std::move(*r);
   }
-  static hft::EventRing make_ring(NiceMock<hft::MockDevice>& dev, hft::RingRegion& region) {
-    ON_CALL(dev, csr_read32(csr::kMboxSpace.addr())).WillByDefault(Return(16));
+  static hft::Config order_path() {
+    hft::Config c;
+    c.ring.size_log2 = kRingLog2;
+    c.order.emplace().userref_next = 1;
+    return c;
+  }
+  static hft::EventRing make_ring(NiceMock<hft::MockDevice>& dev, hft::RingRegion& region,
+                                  Regs& regs) {
+    regs.script[csr::kMboxSpace.addr()] = {16};
+    ON_CALL(dev, csr_read32(_)).WillByDefault([&regs](uint32_t a) { return regs.read(a); });
+    ON_CALL(dev, csr_write32(_, _)).WillByDefault([&regs](uint32_t a, uint32_t v) {
+      regs.log.emplace_back('w', a, v);
+    });
     ON_CALL(dev, event_ring_memory()).WillByDefault([&region] { return region.bytes(); });
     auto r = hft::EventRing::create(dev, kRingLog2);
     if (!r) throw std::runtime_error("ring");
@@ -281,9 +340,11 @@ class Core {
   }
 
   NiceMock<hft::MockDevice> dev_;
+  Regs regs_;
   hft::RingRegion region_;
   hft::EventRing ring_;
   OrderGateway gw_;
+  hft::Driver driver_;
   uint32_t last_idx_ = 0;
 };
 
@@ -408,6 +469,25 @@ TEST(OrderGateway, ARejectOrCancelLeavesTheEarlierOrdersPending) {
   EXPECT_EQ(c.gw().pending(), 0);
 }
 
+// ---- reconcile (audit/22 questions 4 and 8, B11, B12) ----
+
+constexpr uint32_t kQueued = csr::kRingOrderQueued.addr();
+constexpr uint32_t kCommitLo = decltype(csr::kRingCommitEntries)::kLo;
+constexpr uint32_t kWrittenLo = decltype(csr::kRingWritten)::kLo;
+constexpr uint32_t kBrespLo = decltype(csr::kRingBrespErr)::kLo;
+constexpr uint32_t kDone = csr::kRingDoneIdx.addr();
+
+// The good path, as the core answers it: the probe ignored once (a cancel still draining), one
+// order entry still queued, the writes behind the commits once.
+void settling(Core& c) {
+  c.script(csr::kTxUserref.addr(), {77});
+  c.script(csr::kTxStatus.addr(), {5, 1});  // userref_ignored, then taken
+  c.script(kQueued, {3, 0});
+  c.script(kCommitLo, {500});
+  c.script(kWrittenLo, {498, 500});
+  c.script(kDone, {1234});
+}
+
 // No overflow_before since the order was sent: the contract is broken, and the error stays. A
 // flag that came before the order was sent is not its.
 TEST(OrderGateway, ALostOrderWithoutAFlagIsAnError) {
@@ -420,6 +500,11 @@ TEST(OrderGateway, ALostOrderWithoutAFlagIsAnError) {
   EXPECT_EQ(r.error(), want);
   EXPECT_EQ(c.itch().error(), want);
   EXPECT_EQ(c.gw().pending(), 2);
+  // reconcile too: it touches nothing.
+  settling(c);
+  EXPECT_EQ(c.gw().reconcile_begin(c.driver()).error(), want);
+  EXPECT_FALSE(c.driver().killed());
+  EXPECT_EQ(c.gw().reconcile_end(0).error(), want);
 }
 
 TEST(OrderGateway, AnEntryOfNoPendingOrderIsAnError) {
@@ -465,6 +550,92 @@ TEST(OrderGateway, OtherEntriesGiveNoFate) {
   EXPECT_TRUE(events(c.feed(desc::ItchRawEntry{}, desc::Kind::ITCH_RAW)).empty());
   EXPECT_EQ(c.gw().pending(), 1);
   EXPECT_EQ(c.gw().budget_spent(), 0);
+}
+
+TEST(OrderGateway, ReconcileBeginKillsProbesAndWaitsForTheRing) {
+  Core c;
+  settling(c);
+  const auto done = c.gw().reconcile_begin(c.driver());
+  ASSERT_TRUE(done.has_value()) << hft::to_string(done.error());
+  EXPECT_EQ(*done, 1234);
+  EXPECT_TRUE(c.driver().killed());
+  // The kill first; the probe writes back the value read, after the kill, until it is taken.
+  const std::size_t kill = c.first('w', csr::kRiskCtrl.addr(), 1);
+  const std::size_t probe = c.first('r', csr::kTxUserref.addr());
+  ASSERT_NE(kill, SIZE_MAX);
+  EXPECT_LT(kill, probe);
+  EXPECT_LT(probe, c.first('w', csr::kTxUserrefNext.addr()));
+  EXPECT_EQ(c.writes(csr::kTxUserrefNext.addr()), (std::vector<uint32_t>{77, 77}));
+  // Then a snapshot with nothing queued, then the writes, then RING_DONE_IDX.
+  const std::size_t queued_0 = c.first('r', kQueued, 0);
+  const std::size_t written = c.first('r', kWrittenLo, 500);
+  EXPECT_LT(c.first('r', csr::kTxStatus.addr(), 1), queued_0);
+  EXPECT_LT(queued_0, written);
+  EXPECT_LT(written, c.first('r', kDone));
+}
+
+TEST(OrderGateway, ReconcileBeginStopsWhereTheCoreDoesNotSettle) {
+  const auto begin_with = [](auto set) {
+    Core c;
+    settling(c);
+    set(c);
+    return c.gw().reconcile_begin(c.driver());
+  };
+  const auto err = [](Error::Code code, uint32_t addr, uint32_t value) {
+    return Error{.code = code, .addr = addr, .value = value};
+  };
+  // No UserRefNum left: the core takes no TX_USERREF_NEXT, so the probe cannot run.
+  {
+    Core c;
+    settling(c);
+    c.script(csr::kTxUserref.addr(), {0});
+    const auto r = c.gw().reconcile_begin(c.driver());
+    EXPECT_EQ(r.error(), err(Error::Code::kBadConfig, csr::kTxUserrefNext.addr(), 0));
+    EXPECT_TRUE(c.writes(csr::kTxUserrefNext.addr()).empty());
+  }
+  EXPECT_EQ(begin_with([](Core& c) { c.script(csr::kTxStatus.addr(), {5}); }).error(),
+            err(Error::Code::kTimeout, csr::kTxStatus.addr(), 5));
+  EXPECT_EQ(begin_with([](Core& c) { c.script(kQueued, {3}); }).error(),
+            err(Error::Code::kTimeout, kQueued, 3));
+  EXPECT_EQ(begin_with([](Core& c) { c.script(kWrittenLo, {498}); }).error(),
+            err(Error::Code::kTimeout, kWrittenLo, 498));
+  EXPECT_EQ(begin_with([](Core& c) { c.script(kBrespLo, {1}); }).error(),
+            err(Error::Code::kRingWriteError, kBrespLo, 1));
+}
+
+// After the consumer reached the index: what is still pending of the orders sent before
+// reconcile_begin() is Lost; an order sent since stays pending.
+TEST(OrderGateway, ReconcileEndGivesWhatIsLeftAsLost) {
+  Core c;
+  settling(c);
+  for (hft::OrderId i = 0; i < 3; ++i) ASSERT_EQ(c.send(), i);
+  ASSERT_EQ(events(c.rejected_host(1, 1)).size(), 1);
+  EXPECT_EQ(c.gw().reconcile_end(1234).error(),
+            (Error{.code = Error::Code::kNotCaughtUp, .addr = kDone, .value = 0xFFFF'FFFF}));
+  ASSERT_EQ(c.gw().reconcile_begin(c.driver()), 1234);
+  ASSERT_EQ(c.send(), 3);
+  EXPECT_EQ(c.gw().reconcile_end(1233).error(),
+            (Error{.code = Error::Code::kNotCaughtUp, .addr = kDone, .value = 1234}));
+  const auto e = events(c.gw().reconcile_end(1234));
+  ASSERT_EQ(e.size(), 2);
+  EXPECT_EQ(e[0].fate, OrderFate::kLost);
+  EXPECT_EQ(e[0].id, 0);
+  EXPECT_EQ(e[0].lost_by, hft::LostBy::kReconcile);
+  EXPECT_EQ(e[0].order, order());
+  EXPECT_EQ(e[1].id, 2);
+  EXPECT_EQ(c.gw().pending(), 1);
+  // One reconcile, one end.
+  EXPECT_EQ(c.gw().reconcile_end(1234).error().code, Error::Code::kNotCaughtUp);
+}
+
+// The index wraps at 2^32: past it counts as reached.
+TEST(OrderGateway, ReconcileEndComparesTheIndexAcrossTheWrap) {
+  Core c;
+  settling(c);
+  c.script(kDone, {0xFFFF'FFFE});
+  ASSERT_EQ(c.gw().reconcile_begin(c.driver()), 0xFFFF'FFFE);
+  EXPECT_FALSE(c.gw().reconcile_end(0xFFFF'FFFD).has_value());
+  EXPECT_TRUE(c.gw().reconcile_end(1).has_value());
 }
 
 // B13: a pending order keeps its slot; the send that would take it writes and reads nothing.

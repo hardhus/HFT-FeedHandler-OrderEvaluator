@@ -30,6 +30,19 @@
 // loses an entry of any kind). The other way holds no such rule: at a reject or a cancel of k, an
 // order sent before k may still wait for TX.
 //
+// reconcile_begin() and reconcile_end() settle the rest (audit/22 questions 4 and 8), at the price
+// of the kill switch: kill = 1 (through the Driver, which keeps it: the caller releases it, and
+// arms the rules again, when it wants the path open); then TX_USERREF read and written back until
+// TX_USERREF_NEXT is taken, which the core does only with no order in risk_check's queue, cancelled
+// ones included (B12; the read is a command in bus order, after the kill and after every MBOX_SEND,
+// and with kill = 1 no order takes a UserRefNum, so the value written back is the core's own);
+// then snapshots until RING_ORDER_QUEUED = 0, so every order entry is committed; then the live
+// counters until RING_WRITTEN reaches that snapshot's RING_COMMIT_ENTRIES with RING_BRESP_ERR = 0,
+// so every committed entry is in memory (B11); then RING_DONE_IDX, the index the consumer must
+// reach. reconcile_end() then gives every order sent before reconcile_begin() and still pending as
+// Lost: it was rejected at its decision and its entry lost (its flag may never come: it waits for
+// the next committed entry).
+//
 // Hot path: no allocation, no exception; the virtual calls are the register accesses.
 #pragma once
 
@@ -42,6 +55,7 @@
 
 #include "gen/event_desc.h"
 #include "hft/device.hpp"
+#include "hft/driver.hpp"
 #include "hft/error.hpp"
 #include "hft/event_ring.hpp"
 
@@ -82,6 +96,7 @@ enum class OrderFate : uint8_t {
 enum class LostBy : uint8_t {
   kNone,
   kLaterSend,  // a host order sent after it had its ORDER_SENT (B18)
+  kReconcile,  // reconcile_end()
 };
 
 // One host order: the mailbox fields, as docs/protocol/order_msg.md gives them.
@@ -112,6 +127,8 @@ struct OrderGatewayOptions {
   // 2 to 4 bytes of [0-9A-Za-z], not starting with "HW" (the core's own orders); kept unique per
   // trading day by whoever runs the gateway (the exchange does not check ClOrdIDs).
   std::string_view prefix;
+  // reconcile_begin(): TX_USERREF tries, then snapshots, then live counter reads, at least 1 each.
+  unsigned settle_tries = 1000;
 };
 
 class OrderGateway {
@@ -143,6 +160,16 @@ class OrderGateway {
   // value: the Lost order's low 32 bits) for B18 without an overflow_before.
   Result<std::span<const OrderEvent>> on_entry(const Entry& entry);
 
+  // Slow path. The index (RING_DONE_IDX) the consumer must reach before reconcile_end(); the
+  // Driver's errors, kBadConfig when no UserRefNum is left (TX_USERREF 0: the core then takes no
+  // TX_USERREF_NEXT), kTimeout (addr TX_STATUS, RING_ORDER_QUEUED or RING_WRITTEN's LO: the last
+  // value) after settle_tries, kRingWriteError.
+  Result<uint32_t> reconcile_begin(Driver& driver);
+  // consumed: the consumer's index (EventRing::index(), low 32 bits) after it gave every entry
+  // before it to on_entry(). The Lost orders, in send order; orders sent since reconcile_begin()
+  // stay pending.
+  Result<std::span<const OrderEvent>> reconcile_end(uint32_t consumed);
+
   // Budget units the orders spent, as far as the ring says: every ORDER_SENT and every KILL or
   // TX_OFF RISK_REJECT (a cancel spent one; a decision's KILL or TX_OFF reject did not, but the
   // entry does not tell them apart, B17), host and hardware. Never less than the core's.
@@ -172,12 +199,16 @@ class OrderGateway {
   void resolve(Slot& slot);
   // B18 at host order k's ORDER_SENT: the Lost events, from events_[0]; their count.
   Result<std::size_t> lose_before(OrderId k, uint32_t at);
+  // reconcile_begin()'s three waits.
+  Result<void> probe_empty(Driver& driver);
+  Result<uint64_t> committed(Driver& driver) const;
+  Result<void> written(Driver& driver, uint64_t committed) const;
   // An order entry's event: matched (host), counted, after the Lost ones.
   Result<std::span<const OrderEvent>> place(OrderEvent ev, uint8_t source, ClOrdIdView clordid,
                                             uint32_t at);
 
-  OrderGateway(Device& dev, const ClOrdId& blank, std::size_t prefix_len)
-      : dev_(&dev), blank_(blank), prefix_len_(prefix_len) {}
+  OrderGateway(Device& dev, const ClOrdId& blank, std::size_t prefix_len, unsigned settle_tries)
+      : dev_(&dev), blank_(blank), prefix_len_(prefix_len), settle_tries_(settle_tries) {}
 
   Device* dev_;
   ClOrdId blank_;  // the prefix, then spaces
@@ -189,6 +220,12 @@ class OrderGateway {
   std::array<Slot, kPendingSlots> slots_{};
   std::array<OrderEvent, kPendingSlots + 1> events_;
   std::optional<Error> error_;
+  unsigned settle_tries_ = 1;
+  struct Reconcile {
+    uint32_t done_idx;
+    OrderId below;  // next_ at reconcile_begin()
+  };
+  std::optional<Reconcile> reconcile_;
   uint64_t spent_ = 0;
   uint32_t max_user_ref_ = 0;
 };

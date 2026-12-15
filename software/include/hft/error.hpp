@@ -28,6 +28,9 @@ struct Error {
     kPathOpen,     // TX_COMMIT asked while kill = 0 and tx_en = 1 (addr of TX_COMMIT, 0)
     kMailboxFull,  // MBOX_SPACE read 0: no send fits (addr of MBOX_SPACE, 0)
     kOrderTableFull,  // the order's slot holds a pending order (addr of MBOX_SEND, its OrderId)
+    kRingWriteError,  // RING_BRESP_ERR is not 0: an entry write failed (addr of its LO, the count)
+    kNotCaughtUp,     // reconcile_end() before the consumer reached reconcile_begin()'s index, or
+                      // with none begun (addr of RING_DONE_IDX, the index; 0xFFFFFFFF: none)
     // A ring entry with both phases in that breaks a check (EventRing; addr = the low 32 bits of
     // the entry's index):
     kRingCtrlMismatch,  // the two ctrl bytes differ (value: ctrl0 << 8 | ctrl1)

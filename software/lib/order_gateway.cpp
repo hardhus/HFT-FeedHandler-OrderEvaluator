@@ -11,8 +11,10 @@
 #include <string_view>
 
 #include "gen/event_desc.h"
+#include "hft/counters.hpp"
 #include "hft/csr.hpp"
 #include "hft/device.hpp"
+#include "hft/driver.hpp"
 #include "hft/error.hpp"
 #include "hft/event_ring.hpp"
 
@@ -61,7 +63,7 @@ Result<OrderGateway> OrderGateway::create(Device& dev, const OrderGatewayOptions
     if (!alnum(p[i])) return std::unexpected(bad_prefix(static_cast<uint8_t>(p[i])));
     blank.at(i) = static_cast<uint8_t>(p[i]);
   }
-  return OrderGateway(dev, blank, p.size());
+  return OrderGateway(dev, blank, p.size(), std::max(options.settle_tries, 1U));
 }
 
 ClOrdId OrderGateway::clordid(OrderId id) const {
@@ -238,6 +240,87 @@ Result<std::span<const OrderEvent>> OrderGateway::on_entry(const Entry& entry) {
     default:
       return {};
   }
+}
+
+namespace {
+
+Error timeout(uint32_t addr, uint64_t value) {
+  return Error{.code = Error::Code::kTimeout, .addr = addr, .value = static_cast<uint32_t>(value)};
+}
+
+}  // namespace
+
+// risk_check's queue empty, cancels drained (B12): TX_USERREF_NEXT with the core's own value.
+Result<void> OrderGateway::probe_empty(Driver& driver) {
+  for (unsigned i = 0; i < settle_tries_; ++i) {
+    const auto r = driver.set_userref_next(csr::read(*dev_, csr::kTxUserref));
+    if (r) return {};
+    if (r.error().code != Error::Code::kUserrefIgnored) return r;
+  }
+  return std::unexpected(timeout(csr::kTxStatus.addr(), csr::read(*dev_, csr::kTxStatus)));
+}
+
+// Every order entry committed: RING_COMMIT_ENTRIES of a snapshot with RING_ORDER_QUEUED = 0.
+Result<uint64_t> OrderGateway::committed(Driver& driver) const {
+  for (unsigned i = 0;; ++i) {
+    const auto s = driver.snapshot();
+    if (!s) return std::unexpected(s.error());
+    if (s->ring.order_queued == 0) return s->ring.commit_entries;
+    if (i + 1 >= settle_tries_)
+      return std::unexpected(timeout(csr::kRingOrderQueued.addr(), s->ring.order_queued));
+  }
+}
+
+// Every committed entry in memory (B11).
+Result<void> OrderGateway::written(Driver& driver, uint64_t committed) const {
+  for (unsigned i = 0;; ++i) {
+    const auto live = driver.live_counts();
+    if (!live) return std::unexpected(live.error());
+    if (live->ring_bresp_err != 0) {
+      return std::unexpected(Error{.code = Error::Code::kRingWriteError,
+                                   .addr = decltype(csr::kRingBrespErr)::kLo,
+                                   .value = static_cast<uint32_t>(live->ring_bresp_err)});
+    }
+    if (live->ring_written >= committed) return {};
+    if (i + 1 >= settle_tries_)
+      return std::unexpected(timeout(decltype(csr::kRingWritten)::kLo, live->ring_written));
+  }
+}
+
+Result<uint32_t> OrderGateway::reconcile_begin(Driver& driver) {
+  if (error_) return std::unexpected(*error_);
+  if (auto r = driver.set_kill(true); !r) return std::unexpected(r.error());
+  if (auto r = probe_empty(driver); !r) return std::unexpected(r.error());
+  const auto c = committed(driver);
+  if (!c) return std::unexpected(c.error());
+  if (auto r = written(driver, *c); !r) return std::unexpected(r.error());
+  const uint32_t done = csr::read(*dev_, csr::kRingDoneIdx);
+  reconcile_ = Reconcile{.done_idx = done, .below = next_};
+  return done;
+}
+
+Result<std::span<const OrderEvent>> OrderGateway::reconcile_end(uint32_t consumed) {
+  if (error_) return std::unexpected(*error_);
+  const auto not_yet = [](uint32_t value) {
+    return std::unexpected(
+        Error{.code = Error::Code::kNotCaughtUp, .addr = csr::kRingDoneIdx.addr(), .value = value});
+  };
+  if (!reconcile_) return not_yet(kNotOurs);
+  const Reconcile rec = *reconcile_;
+  if (static_cast<int32_t>(consumed - rec.done_idx) < 0) return not_yet(rec.done_idx);
+  std::size_t n = 0;
+  for (OrderId j = oldest_; j < rec.below; ++j) {
+    Slot* s = pending_slot(j);
+    if (s == nullptr) continue;
+    events_.at(n++) = OrderEvent{.fate = OrderFate::kLost,
+                                 .source = OrderSource::kHost,
+                                 .id = j,
+                                 .lost_by = LostBy::kReconcile,
+                                 .order = s->order};
+    resolve(*s);
+  }
+  reconcile_.reset();
+  return std::span<const OrderEvent>(events_.data(), n);
 }
 
 }  // namespace hft
