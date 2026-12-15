@@ -34,6 +34,9 @@ struct Error {
     kRingVersion,       // the format version is not 1 (value: the ctrl byte)
     kRingIdx,           // ring_idx is not the entry's index (value: ring_idx)
     kRingKind,          // the kind is not 1..6 (value: the kind)
+    // An order entry OrderGateway cannot place (addr = the entry's ring_idx):
+    kUnknownOrder,   // names no pending order of the gateway (value: see OrderGateway::on_entry)
+    kLostUnflagged,  // a Lost order without an overflow_before since it was sent (value: its id)
   };
 
   Code code;

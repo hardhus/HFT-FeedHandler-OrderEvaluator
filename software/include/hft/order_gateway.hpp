@@ -13,16 +13,37 @@
 // pending order keeps a slot (OrderId mod kPendingSlots) until its fate is known: a send whose slot
 // is still held returns kOrderTableFull, before anything is written (B13).
 //
+// on_entry() takes every ring entry, of every kind, in ring order, and gives the fates it learns
+// (audit/22 S4): Sent (ORDER_SENT), Rejected (RISK_REJECT: a decision's reject or a cancel in the
+// TX queue) and Lost. Hardware orders' entries become events too (source kRule, no OrderId). A
+// decision's RISK_REJECT that found no ring credit is not written; the next committed entry after
+// its place, of any kind, has overflow_before (core README "Commit rules", decisions 29 and 31).
+// So every entry must be given, and its flag is taken before anything else.
+//
+// Lost (B18): host orders are decided in send order; a decision's reject enters the packer's FIFO
+// order queue at the decision; the TX queue is FIFO and takes no order while cancels drain from it
+// (risk_check m_tx_valid), so an accepted order's ORDER_SENT or cancel comes before the ORDER_SENT
+// of any host order sent after it. When host order k's ORDER_SENT comes, every host order sent
+// before it that is still pending was therefore rejected at its decision with its entry lost: Lost,
+// in send order, then k's Sent. Not having seen overflow_before since such an order was sent breaks
+// the contract: an error, kept like EventRing's. This assumes RING_BRESP_ERR = 0 (a failed write
+// loses an entry of any kind). The other way holds no such rule: at a reject or a cancel of k, an
+// order sent before k may still wait for TX.
+//
 // Hot path: no allocation, no exception; the virtual calls are the register accesses.
 #pragma once
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string_view>
 
+#include "gen/event_desc.h"
 #include "hft/device.hpp"
 #include "hft/error.hpp"
+#include "hft/event_ring.hpp"
 
 namespace hft {
 
@@ -34,6 +55,35 @@ inline constexpr std::size_t kPendingSlots = 64;   // a power of 2, above the 16
 using OrderId = uint64_t;
 using ClOrdId = std::array<uint8_t, kClOrdIdBytes>;
 
+// risk_reason_e (hft_pkg.sv): a RISK_REJECT's reason.
+enum class RiskReason : uint8_t {
+  kNone = 0,  // not a reject
+  kKill = 1,
+  kTxOff = 2,
+  kInvalid = 3,
+  kLocate = 4,
+  kQty = 5,
+  kNotional = 6,
+  kBudget = 7,
+  kRate = 8,
+  kTxBusy = 9,
+  kRingFull = 10,
+};
+
+// order_src_e (hft_pkg.sv): an order entry's source.
+enum class OrderSource : uint8_t { kRule = 1, kHost = 2 };
+
+enum class OrderFate : uint8_t {
+  kSent,      // ORDER_SENT: it left on the TX port
+  kRejected,  // RISK_REJECT: rejected at its decision, or cancelled in the TX queue
+  kLost,      // not sent: rejected at its decision, its entry lost (reason unknown)
+};
+
+enum class LostBy : uint8_t {
+  kNone,
+  kLaterSend,  // a host order sent after it had its ORDER_SENT (B18)
+};
+
 // One host order: the mailbox fields, as docs/protocol/order_msg.md gives them.
 struct HostOrder {
   uint8_t side = 0;
@@ -43,6 +93,19 @@ struct HostOrder {
   std::array<uint8_t, kStockBytes> stock{};  // in wire order, space padded
   uint8_t tif = 0;
   friend bool operator==(const HostOrder&, const HostOrder&) = default;
+};
+
+struct OrderEvent {
+  OrderFate fate = OrderFate::kSent;
+  OrderSource source = OrderSource::kHost;
+  uint8_t rule = 0;                       // kRule: the rule
+  OrderId id = 0;                         // kHost: the OrderId
+  uint32_t user_ref = 0;                  // kSent: the UserRefNum
+  RiskReason reason = RiskReason::kNone;  // kRejected
+  LostBy lost_by = LostBy::kNone;
+  uint64_t ts = 0;        // kSent: tx_ts; kRejected: reject_ts; kLost: 0
+  uint8_t cfg_epoch = 0;  // the entry's (passed on unchecked, audit/22 B9); kLost: 0
+  HostOrder order;        // the fields as the entry has them; kLost: as sent
 };
 
 struct OrderGatewayOptions {
@@ -72,6 +135,21 @@ class OrderGateway {
   // allowed before are forgotten and it is read again.
   void restart() { credit_ = 0; }
 
+  // The fates this entry gives, in this order: the Lost ones in send order, then the entry's own;
+  // none for an entry of kind 1..4. Valid until the next call. Errors, kept for every later call:
+  // kUnknownOrder for a host order entry that names no pending order of this gateway (addr: the
+  // entry's ring_idx; value: the OrderId's low 32 bits, 0xFFFFFFFF for a ClOrdID that is not one of
+  // its own) or a source neither 1 nor 2 (value: the source); kLostUnflagged (addr: ring_idx,
+  // value: the Lost order's low 32 bits) for B18 without an overflow_before.
+  Result<std::span<const OrderEvent>> on_entry(const Entry& entry);
+
+  // Budget units the orders spent, as far as the ring says: every ORDER_SENT and every KILL or
+  // TX_OFF RISK_REJECT (a cancel spent one; a decision's KILL or TX_OFF reject did not, but the
+  // entry does not tell them apart, B17), host and hardware. Never less than the core's.
+  [[nodiscard]] uint64_t budget_spent() const { return spent_; }
+  // The largest UserRefNum an ORDER_SENT showed, 0 before the first.
+  [[nodiscard]] uint32_t max_user_ref() const { return max_user_ref_; }
+
   [[nodiscard]] ClOrdId clordid(OrderId id) const;
   [[nodiscard]] OrderId next_id() const { return next_; }
   [[nodiscard]] std::size_t pending() const { return pending_; }  // orders whose fate is not known
@@ -79,9 +157,24 @@ class OrderGateway {
  private:
   struct Slot {
     bool used = false;
+    bool flagged = false;  // an overflow_before came while it was pending
     OrderId id = 0;
     HostOrder order;
   };
+
+  using ClOrdIdView = std::span<const char, kClOrdIdBytes>;
+
+  Result<std::span<const OrderEvent>> fail(Error::Code code, uint32_t addr, uint32_t value);
+  // The pending host order an entry's ClOrdID names, or nullptr; named: the OrderId's low 32 bits,
+  // 0xFFFFFFFF for a ClOrdID that is not one of this gateway's.
+  Slot* find(ClOrdIdView clordid, uint32_t& named);
+  Slot* pending_slot(OrderId id);
+  void resolve(Slot& slot);
+  // B18 at host order k's ORDER_SENT: the Lost events, from events_[0]; their count.
+  Result<std::size_t> lose_before(OrderId k, uint32_t at);
+  // An order entry's event: matched (host), counted, after the Lost ones.
+  Result<std::span<const OrderEvent>> place(OrderEvent ev, uint8_t source, ClOrdIdView clordid,
+                                            uint32_t at);
 
   OrderGateway(Device& dev, const ClOrdId& blank, std::size_t prefix_len)
       : dev_(&dev), blank_(blank), prefix_len_(prefix_len) {}
@@ -92,7 +185,12 @@ class OrderGateway {
   uint32_t credit_ = 0;  // sends MBOX_SPACE allowed and not used yet
   OrderId next_ = 0;
   std::size_t pending_ = 0;
+  OrderId oldest_ = 0;  // no pending order below it
   std::array<Slot, kPendingSlots> slots_{};
+  std::array<OrderEvent, kPendingSlots + 1> events_;
+  std::optional<Error> error_;
+  uint64_t spent_ = 0;
+  uint32_t max_user_ref_ = 0;
 };
 
 }  // namespace hft

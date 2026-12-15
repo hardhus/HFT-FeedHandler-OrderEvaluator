@@ -5,16 +5,24 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
+#include "gen/event_desc.h"
 #include "hft/csr.hpp"
 #include "hft/device.hpp"
 #include "hft/error.hpp"
+#include "hft/event_ring.hpp"
+#include "hft/ring_region.hpp"
 #include "mock_device.hpp"
 
 namespace {
@@ -163,6 +171,300 @@ TEST(OrderGateway, ReadsMboxSpaceAgainAfterARestart) {
   EXPECT_TRUE(g.send(order()).has_value());
   g.restart();
   EXPECT_TRUE(g.send(order()).has_value());
+}
+
+// ---- Fates (audit/22 S4) ----
+
+namespace desc = hft::desc;
+using hft::OrderEvent;
+using hft::OrderFate;
+using hft::OrderSource;
+using hft::RiskReason;
+
+constexpr unsigned kRingLog2 = 6;
+
+// A core in front of the gateway: MBOX_SPACE always 16, and a ring the test writes entries into
+// as the core would, read back through EventRing.
+class Core {
+ public:
+  Core() : region_(make_region()), ring_(make_ring(dev_, region_)), gw_(gateway(dev_)) {}
+
+  OrderGateway& gw() { return gw_; }
+  hft::OrderId send() {
+    const auto id = gw_.send(order());
+    if (!id) throw std::runtime_error("send");
+    return *id;
+  }
+
+  // Entry k of the run with the common fields set, through the ring.
+  template <class E>
+  hft::Result<std::span<const OrderEvent>> feed(const E& in, desc::Kind kind, uint8_t flags = 0) {
+    E e = in;
+    const uint64_t k = ring_.index();
+    e.ring_idx = static_cast<uint32_t>(k);
+    e.kind = static_cast<uint8_t>(kind);
+    e.flags = flags;
+    e.cfg_epoch = 9;
+    const bool phase = ((k >> kRingLog2) & 1U) == 0;
+    e.ctrl0 = e.ctrl1 =
+        static_cast<uint8_t>(desc::kVersion | (phase ? desc::kCtrlPhase : uint8_t{0}));
+    const auto img = std::bit_cast<std::array<std::byte, desc::kEntryBytes>>(e);
+    const std::size_t at = (k & ((1U << kRingLog2) - 1)) * desc::kEntryBytes;
+    std::ranges::copy(img, region_.bytes().subspan(at).begin());
+    hft::Entry entry;
+    const auto got = ring_.poll(entry);
+    if (!got || !*got) throw std::runtime_error("poll");
+    last_idx_ = static_cast<uint32_t>(k);
+    return gw_.on_entry(entry);
+  }
+
+  // Entries as the core writes them; the ClOrdID of a host order is the gateway's.
+  auto sent_host(hft::OrderId id, uint32_t user_ref, uint8_t flags = 0) {
+    desc::OrderSentEntry e = sent_fields();
+    e.user_ref = user_ref;
+    e.source = 2;
+    put_clordid(e.clordid, gw_.clordid(id));
+    return feed(e, desc::Kind::ORDER_SENT, flags);
+  }
+  auto rejected_host(hft::OrderId id, uint8_t reason, uint8_t flags = 0) {
+    desc::RiskRejectEntry e = reject_fields();
+    e.reason = reason;
+    e.source = 2;
+    put_clordid(e.clordid, gw_.clordid(id));
+    return feed(e, desc::Kind::RISK_REJECT, flags);
+  }
+  auto itch(uint8_t flags = 0) { return feed(desc::ItchEntry{}, desc::Kind::ITCH, flags); }
+
+  static desc::OrderSentEntry sent_fields() {
+    desc::OrderSentEntry e{};
+    e.side = 'S';
+    e.tif = '3';
+    e.locate = 7;
+    e.qty = 250;
+    e.price = 1'234'500;
+    std::ranges::copy(std::string_view("AAPL    "), std::span(e.stock).begin());
+    e.tx_ts = 0x1234'5678'9ABC;
+    return e;
+  }
+  static desc::RiskRejectEntry reject_fields() {
+    desc::RiskRejectEntry e{};
+    e.side = 'S';
+    e.tif = '3';
+    e.locate = 7;
+    e.qty = 250;
+    e.price = 1'234'500;
+    std::ranges::copy(std::string_view("AAPL    "), std::span(e.stock).begin());
+    e.reject_ts = 0x55'0000;
+    return e;
+  }
+  static void put_clordid(std::span<char, hft::kClOrdIdBytes> to, const ClOrdId& c) {
+    for (std::size_t i = 0; i < c.size(); ++i) to[i] = static_cast<char>(c.at(i));
+  }
+  static void put_clordid(std::span<char, hft::kClOrdIdBytes> to, std::string_view s) {
+    for (std::size_t i = 0; i < hft::kClOrdIdBytes; ++i) to[i] = s.at(i);
+  }
+
+  uint32_t last_idx() const { return last_idx_; }
+
+ private:
+  static hft::RingRegion make_region() {
+    auto r = hft::RingRegion::create(kRingLog2);
+    if (!r) throw std::runtime_error("ring region");
+    return std::move(*r);
+  }
+  static hft::EventRing make_ring(NiceMock<hft::MockDevice>& dev, hft::RingRegion& region) {
+    ON_CALL(dev, csr_read32(csr::kMboxSpace.addr())).WillByDefault(Return(16));
+    ON_CALL(dev, event_ring_memory()).WillByDefault([&region] { return region.bytes(); });
+    auto r = hft::EventRing::create(dev, kRingLog2);
+    if (!r) throw std::runtime_error("ring");
+    return std::move(*r);
+  }
+
+  NiceMock<hft::MockDevice> dev_;
+  hft::RingRegion region_;
+  hft::EventRing ring_;
+  OrderGateway gw_;
+  uint32_t last_idx_ = 0;
+};
+
+std::vector<OrderEvent> events(const hft::Result<std::span<const OrderEvent>>& r) {
+  if (!r) throw std::runtime_error("on_entry: " + hft::to_string(r.error()));
+  return {r->begin(), r->end()};
+}
+
+Error entry_error(Error::Code code, uint32_t at, uint32_t value) {
+  return Error{.code = code, .addr = at, .value = value};
+}
+
+// B2: host fates come in their own order, matched by ClOrdID; each frees its slot.
+TEST(OrderGateway, MatchesEachHostFateByItsClOrdId) {
+  Core c;
+  for (hft::OrderId i = 0; i < 3; ++i) ASSERT_EQ(c.send(), i);
+
+  const auto r1 = events(c.rejected_host(1, 4));  // LOCATE
+  ASSERT_EQ(r1.size(), 1);
+  EXPECT_EQ(r1[0].fate, OrderFate::kRejected);
+  EXPECT_EQ(r1[0].source, OrderSource::kHost);
+  EXPECT_EQ(r1[0].id, 1);
+  EXPECT_EQ(r1[0].reason, RiskReason::kLocate);
+  EXPECT_EQ(r1[0].ts, 0x55'0000);
+  EXPECT_EQ(r1[0].cfg_epoch, 9);
+  EXPECT_EQ(r1[0].order, order());
+  EXPECT_EQ(c.gw().pending(), 2);
+
+  const auto s0 = events(c.sent_host(0, 7));
+  ASSERT_EQ(s0.size(), 1);
+  EXPECT_EQ(s0[0].fate, OrderFate::kSent);
+  EXPECT_EQ(s0[0].id, 0);
+  EXPECT_EQ(s0[0].user_ref, 7);
+  EXPECT_EQ(s0[0].ts, 0x1234'5678'9ABC);
+  EXPECT_EQ(s0[0].cfg_epoch, 9);
+  EXPECT_EQ(s0[0].order, order());
+
+  const auto s2 = events(c.sent_host(2, 8));
+  ASSERT_EQ(s2.size(), 1);
+  EXPECT_EQ(s2[0].id, 2);
+  EXPECT_EQ(c.gw().pending(), 0);
+  EXPECT_EQ(c.gw().max_user_ref(), 8);
+  EXPECT_EQ(c.gw().budget_spent(), 2);  // the two sent; a LOCATE reject spent nothing
+  // The freed slots take new orders.
+  for (hft::OrderId i = 3; i < 3 + hft::kPendingSlots; ++i) ASSERT_EQ(c.send(), i);
+}
+
+TEST(OrderGateway, GivesHardwareOrdersTheirRule) {
+  Core c;
+  ASSERT_EQ(c.send(), 0);
+  desc::OrderSentEntry s = Core::sent_fields();
+  s.source = 1;
+  s.rule = 3;
+  s.user_ref = 40;
+  Core::put_clordid(s.clordid, "HW300000028   ");
+  const auto e1 = events(c.feed(s, desc::Kind::ORDER_SENT));
+  ASSERT_EQ(e1.size(), 1);  // no Lost: a hardware ORDER_SENT says nothing of host orders
+  EXPECT_EQ(e1[0].fate, OrderFate::kSent);
+  EXPECT_EQ(e1[0].source, OrderSource::kRule);
+  EXPECT_EQ(e1[0].rule, 3);
+  EXPECT_EQ(e1[0].user_ref, 40);
+
+  desc::RiskRejectEntry r = Core::reject_fields();
+  r.source = 1;
+  r.rule = 5;
+  r.reason = 8;  // RATE
+  Core::put_clordid(r.clordid, "              ");
+  const auto e2 = events(c.feed(r, desc::Kind::RISK_REJECT));
+  ASSERT_EQ(e2.size(), 1);
+  EXPECT_EQ(e2[0].fate, OrderFate::kRejected);
+  EXPECT_EQ(e2[0].source, OrderSource::kRule);
+  EXPECT_EQ(e2[0].rule, 5);
+  EXPECT_EQ(e2[0].reason, RiskReason::kRate);
+  EXPECT_EQ(c.gw().pending(), 1);
+  EXPECT_EQ(c.gw().max_user_ref(), 40);
+  EXPECT_EQ(c.gw().budget_spent(), 1);
+  // The largest UserRefNum, not the last one.
+  ASSERT_EQ(events(c.sent_host(0, 39)).size(), 1);
+  EXPECT_EQ(c.gw().max_user_ref(), 40);
+}
+
+// B18: at host order k's ORDER_SENT, the host orders sent before it and still pending lost their
+// rejects: Lost in send order, then k. The flag may be on an entry of any kind, or on k's own.
+TEST(OrderGateway, ALaterHostSendMakesTheEarlierPendingOrdersLost) {
+  Core c;
+  for (hft::OrderId i = 0; i < 4; ++i) ASSERT_EQ(c.send(), i);
+  EXPECT_TRUE(events(c.itch(desc::kFlag_overflow_before)).empty());
+  ASSERT_EQ(events(c.rejected_host(1, 5)).size(), 1);
+  const auto e = events(c.sent_host(3, 11));
+  ASSERT_EQ(e.size(), 3);
+  EXPECT_EQ(e[0].fate, OrderFate::kLost);
+  EXPECT_EQ(e[0].id, 0);
+  EXPECT_EQ(e[0].lost_by, hft::LostBy::kLaterSend);
+  EXPECT_EQ(e[0].order, order());
+  EXPECT_EQ(e[0].ts, 0);
+  EXPECT_EQ(e[1].fate, OrderFate::kLost);
+  EXPECT_EQ(e[1].id, 2);
+  EXPECT_EQ(e[2].fate, OrderFate::kSent);
+  EXPECT_EQ(e[2].id, 3);
+  EXPECT_EQ(c.gw().pending(), 0);
+  EXPECT_EQ(c.gw().budget_spent(), 1);  // Lost orders spent nothing
+
+  Core own;
+  for (hft::OrderId i = 0; i < 2; ++i) ASSERT_EQ(own.send(), i);
+  const auto f = events(own.sent_host(1, 3, desc::kFlag_overflow_before));
+  ASSERT_EQ(f.size(), 2);
+  EXPECT_EQ(f[0].fate, OrderFate::kLost);
+  EXPECT_EQ(f[1].fate, OrderFate::kSent);
+}
+
+// A reject or a cancel of k says nothing of the orders before it: they may wait for TX.
+TEST(OrderGateway, ARejectOrCancelLeavesTheEarlierOrdersPending) {
+  Core c;
+  for (hft::OrderId i = 0; i < 2; ++i) ASSERT_EQ(c.send(), i);
+  const auto e = events(c.rejected_host(1, 1, desc::kFlag_overflow_before));  // KILL
+  ASSERT_EQ(e.size(), 1);
+  EXPECT_EQ(e[0].id, 1);
+  EXPECT_EQ(c.gw().pending(), 1);
+  EXPECT_EQ(c.gw().budget_spent(), 1);                 // KILL and TX_OFF are counted as spent (B17)
+  ASSERT_EQ(events(c.rejected_host(0, 2)).size(), 1);  // TX_OFF
+  EXPECT_EQ(c.gw().budget_spent(), 2);
+  EXPECT_EQ(c.gw().pending(), 0);
+}
+
+// No overflow_before since the order was sent: the contract is broken, and the error stays. A
+// flag that came before the order was sent is not its.
+TEST(OrderGateway, ALostOrderWithoutAFlagIsAnError) {
+  Core c;
+  EXPECT_TRUE(events(c.itch(desc::kFlag_overflow_before)).empty());
+  for (hft::OrderId i = 0; i < 2; ++i) ASSERT_EQ(c.send(), i);
+  const auto r = c.sent_host(1, 3);
+  const Error want = entry_error(Error::Code::kLostUnflagged, c.last_idx(), 0);
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error(), want);
+  EXPECT_EQ(c.itch().error(), want);
+  EXPECT_EQ(c.gw().pending(), 2);
+}
+
+TEST(OrderGateway, AnEntryOfNoPendingOrderIsAnError) {
+  const auto check = [](auto feed, uint32_t value) {
+    Core c;
+    for (hft::OrderId i = 0; i < 3; ++i) ASSERT_EQ(c.send(), i);
+    ASSERT_EQ(events(c.sent_host(0, 1)).size(), 1);
+    const auto r = feed(c);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error(), entry_error(Error::Code::kUnknownOrder, c.last_idx(), value));
+  };
+  check([](Core& c) { return c.sent_host(0, 2); }, 0);            // already Sent
+  check([](Core& c) { return c.rejected_host(5, 3); }, 5);        // never sent
+  check([](Core& c) { return c.rejected_host(64 + 1, 3); }, 65);  // its slot holds 1
+  const auto with = [](std::string_view clordid) {
+    return [clordid](Core& c) {
+      desc::RiskRejectEntry e = Core::reject_fields();
+      e.source = 2;
+      e.reason = 3;
+      Core::put_clordid(e.clordid, clordid);
+      return c.feed(e, desc::Kind::RISK_REJECT);
+    };
+  };
+  check(with("XY0000000001  "), 0xFFFF'FFFF);  // another prefix
+  check(with("AB00000000a1  "), 0xFFFF'FFFF);  // not a base-36 digit
+  check(with("AB0000000001 x"), 0xFFFF'FFFF);  // not space padded
+  check(
+      [](Core& c) {
+        desc::OrderSentEntry e = Core::sent_fields();
+        e.source = 3;
+        return c.feed(e, desc::Kind::ORDER_SENT);
+      },
+      3);
+}
+
+// Feed, gap and end of session entries give no fate and leave the orders pending.
+TEST(OrderGateway, OtherEntriesGiveNoFate) {
+  Core c;
+  ASSERT_EQ(c.send(), 0);
+  EXPECT_TRUE(events(c.itch()).empty());
+  EXPECT_TRUE(events(c.feed(desc::GapEntry{}, desc::Kind::GAP)).empty());
+  EXPECT_TRUE(events(c.feed(desc::EosEntry{}, desc::Kind::EOS)).empty());
+  EXPECT_TRUE(events(c.feed(desc::ItchRawEntry{}, desc::Kind::ITCH_RAW)).empty());
+  EXPECT_EQ(c.gw().pending(), 1);
+  EXPECT_EQ(c.gw().budget_spent(), 0);
 }
 
 // B13: a pending order keeps its slot; the send that would take it writes and reads nothing.

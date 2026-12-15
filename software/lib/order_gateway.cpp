@@ -1,16 +1,20 @@
 // hft::OrderGateway: see hft/order_gateway.hpp.
 #include "hft/order_gateway.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string_view>
 
+#include "gen/event_desc.h"
 #include "hft/csr.hpp"
 #include "hft/device.hpp"
 #include "hft/error.hpp"
+#include "hft/event_ring.hpp"
 
 namespace hft {
 
@@ -21,6 +25,22 @@ constexpr std::size_t kPrefixMax = kClOrdIdBytes - kOrderIdDigits;
 
 bool alnum(char c) {
   return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+constexpr uint32_t kNotOurs = 0xFFFF'FFFF;
+
+// The fields an order entry has (ORDER_SENT and RISK_REJECT keep them at the same offsets).
+template <class E>
+HostOrder fields(const E& e) {
+  HostOrder o{.side = e.side, .qty = e.qty, .price = e.price, .locate = e.locate, .tif = e.tif};
+  for (std::size_t i = 0; i < kStockBytes; ++i) o.stock.at(i) = static_cast<uint8_t>(e.stock[i]);
+  return o;
+}
+
+std::optional<uint8_t> digit(char c) {
+  if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+  if (c >= 'A' && c <= 'Z') return static_cast<uint8_t>(c - 'A' + 10);
+  return std::nullopt;
 }
 
 Error bad_prefix(uint32_t value) {
@@ -91,6 +111,133 @@ Result<OrderId> OrderGateway::send(const HostOrder& order) {
   slot = Slot{.used = true, .id = next_, .order = order};
   ++pending_;
   return next_++;
+}
+
+Result<std::span<const OrderEvent>> OrderGateway::fail(Error::Code code, uint32_t addr,
+                                                       uint32_t value) {
+  error_ = Error{.code = code, .addr = addr, .value = value};
+  return std::unexpected(*error_);
+}
+
+OrderGateway::Slot* OrderGateway::find(ClOrdIdView clordid, uint32_t& named) {
+  named = kNotOurs;
+  for (std::size_t i = 0; i < prefix_len_; ++i)
+    if (static_cast<uint8_t>(clordid[i]) != blank_.at(i)) return nullptr;
+  OrderId id = 0;
+  for (std::size_t i = prefix_len_; i < prefix_len_ + kOrderIdDigits; ++i) {
+    const auto d = digit(clordid[i]);
+    if (!d) return nullptr;
+    id = (id * 36) + *d;
+  }
+  for (std::size_t i = prefix_len_ + kOrderIdDigits; i < kClOrdIdBytes; ++i)
+    if (clordid[i] != ' ') return nullptr;
+  named = static_cast<uint32_t>(id);
+  Slot& slot = slots_.at(id % kPendingSlots);
+  return slot.used && slot.id == id ? &slot : nullptr;
+}
+
+void OrderGateway::resolve(Slot& slot) {
+  slot.used = false;  // send() writes the whole slot again
+  --pending_;
+  while (oldest_ < next_) {
+    const Slot& s = slots_.at(oldest_ % kPendingSlots);
+    if (s.used && s.id == oldest_) break;
+    ++oldest_;
+  }
+}
+
+OrderGateway::Slot* OrderGateway::pending_slot(OrderId id) {
+  Slot& s = slots_.at(id % kPendingSlots);
+  return s.used && s.id == id ? &s : nullptr;
+}
+
+Result<std::size_t> OrderGateway::lose_before(OrderId k, uint32_t at) {
+  for (OrderId j = oldest_; j < k; ++j) {
+    const Slot* s = pending_slot(j);
+    if (s != nullptr && !s->flagged) {
+      return std::unexpected(
+          fail(Error::Code::kLostUnflagged, at, static_cast<uint32_t>(j)).error());
+    }
+  }
+  std::size_t n = 0;
+  for (OrderId j = oldest_; j < k; ++j) {
+    Slot* s = pending_slot(j);
+    if (s == nullptr) continue;
+    events_.at(n++) = OrderEvent{.fate = OrderFate::kLost,
+                                 .source = OrderSource::kHost,
+                                 .id = j,
+                                 .lost_by = LostBy::kLaterSend,
+                                 .order = s->order};
+    resolve(*s);
+  }
+  return n;
+}
+
+Result<std::span<const OrderEvent>> OrderGateway::place(OrderEvent ev, uint8_t source,
+                                                        ClOrdIdView clordid, uint32_t at) {
+  if (source != static_cast<uint8_t>(OrderSource::kRule) &&
+      source != static_cast<uint8_t>(OrderSource::kHost)) {
+    return fail(Error::Code::kUnknownOrder, at, source);
+  }
+  ev.source = OrderSource{source};
+  std::size_t n = 0;
+  if (ev.source == OrderSource::kHost) {
+    ev.rule = 0;
+    uint32_t named = 0;
+    Slot* slot = find(clordid, named);
+    if (slot == nullptr) return fail(Error::Code::kUnknownOrder, at, named);
+    ev.id = slot->id;
+    if (ev.fate == OrderFate::kSent) {
+      // B18: every host order sent before this one and still pending lost its reject.
+      const auto lost = lose_before(slot->id, at);
+      if (!lost) return std::unexpected(lost.error());
+      n = *lost;
+    }
+    resolve(*slot);
+  }
+  if (ev.fate == OrderFate::kSent) {
+    ++spent_;
+    max_user_ref_ = std::max(max_user_ref_, ev.user_ref);
+  } else if (ev.reason == RiskReason::kKill || ev.reason == RiskReason::kTxOff) {
+    ++spent_;  // a cancel spent one; B17
+  }
+  events_.at(n++) = ev;
+  return std::span<const OrderEvent>(events_.data(), n);
+}
+
+Result<std::span<const OrderEvent>> OrderGateway::on_entry(const Entry& entry) {
+  if (error_) return std::unexpected(*error_);
+  // First the flag: a lost reject's flag may be on this entry, whatever its kind.
+  if (entry.overflow_before()) {
+    for (OrderId j = oldest_; j < next_; ++j) {
+      if (Slot* s = pending_slot(j); s != nullptr) s->flagged = true;
+    }
+  }
+  const uint32_t at = entry.ring_idx();
+  switch (entry.kind()) {
+    case desc::Kind::ORDER_SENT: {
+      const auto e = entry.as<desc::OrderSentEntry>();
+      return place(OrderEvent{.fate = OrderFate::kSent,
+                              .rule = e.rule,
+                              .user_ref = e.user_ref,
+                              .ts = e.tx_ts,
+                              .cfg_epoch = entry.cfg_epoch(),
+                              .order = fields(e)},
+                   e.source, e.clordid, at);
+    }
+    case desc::Kind::RISK_REJECT: {
+      const auto e = entry.as<desc::RiskRejectEntry>();
+      return place(OrderEvent{.fate = OrderFate::kRejected,
+                              .rule = e.rule,
+                              .reason = RiskReason{e.reason},
+                              .ts = e.reject_ts,
+                              .cfg_epoch = entry.cfg_epoch(),
+                              .order = fields(e)},
+                   e.source, e.clordid, at);
+    }
+    default:
+      return {};
+  }
 }
 
 }  // namespace hft

@@ -74,6 +74,10 @@ std::string to_string(const Error& e) {
       return ring_entry("ring entry's ring_idx is not its index", e);
     case Error::Code::kRingKind:
       return ring_entry("ring entry of an unknown kind", e);
+    case Error::Code::kUnknownOrder:
+      return ring_entry("order entry of no pending order", e);
+    case Error::Code::kLostUnflagged:
+      return ring_entry("order lost without an overflow_before", e);
   }
   return std::format("{} (register 0x{:04x}, read 0x{:08x}, code {})", what, e.addr, e.value,
                      std::to_underlying(e.code));
