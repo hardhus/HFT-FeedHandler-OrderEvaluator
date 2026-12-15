@@ -284,8 +284,9 @@ cosim:
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/replay_vectors.py "$out/replay.vec"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/driver_vectors.py "$out/driver"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/ring_vectors.py "$out/ring.vec"
+    PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/order_vectors.py "$out/order.vec"
     cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_COSIM=ON -DHFT_VECTORS="$out/smoke.vec" \
-      -DHFT_REPLAY_VECTORS="$out/replay.vec" -DHFT_DRIVER_VECTORS="$out/driver" -DHFT_RING_VECTORS="$out/ring.vec" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      -DHFT_REPLAY_VECTORS="$out/replay.vec" -DHFT_DRIVER_VECTORS="$out/driver" -DHFT_RING_VECTORS="$out/ring.vec" -DHFT_ORDER_VECTORS="$out/order.vec" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     cmake --build "$out/cmake" -j "$(nproc)"
     ctest --test-dir "$out/cmake" --output-on-failure
     # clang-tidy on the co-simulation files, which need the Verilator build (`just lint` checks the rest).
@@ -316,8 +317,9 @@ cpp-tests NAME TYPE SAN *CTEST:
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/replay_vectors.py "$out/replay.vec"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/driver_vectors.py "$out/driver"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/ring_vectors.py "$out/ring.vec"
+    PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/order_vectors.py "$out/order.vec"
     cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE="$type" -DHFT_SANITIZE="$san" \
-      -DHFT_REPLAY_VECTORS="$out/replay.vec" -DHFT_DRIVER_VECTORS="$out/driver" -DHFT_RING_VECTORS="$out/ring.vec"
+      -DHFT_REPLAY_VECTORS="$out/replay.vec" -DHFT_DRIVER_VECTORS="$out/driver" -DHFT_RING_VECTORS="$out/ring.vec" -DHFT_ORDER_VECTORS="$out/order.vec"
     cmake --build "$out/cmake" -j "$(nproc)"
     ctest --test-dir "$out/cmake" --output-on-failure "$@"
 
