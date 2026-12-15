@@ -18,6 +18,7 @@
 // 11). cfg_epoch is passed on unchecked: ring order does not keep it monotonic (audit/21 B5).
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -42,6 +43,15 @@ concept RingEntryType =
 // One entry, copied out of the ring.
 class Entry {
  public:
+  Entry() = default;
+  // An entry of these bytes, unchecked: for tests and tools that hold entries outside a ring
+  // (audit/23 S2); the ring makes its own.
+  static Entry from_bytes(std::span<const std::byte, desc::kEntryBytes> bytes) {
+    Entry e;
+    std::ranges::copy(bytes, e.bytes_.begin());
+    return e;
+  }
+
   [[nodiscard]] desc::Kind kind() const { return desc::Kind{byte_at(kKindAt)}; }
   [[nodiscard]] uint8_t flags() const { return byte_at(kFlagsAt); }
   [[nodiscard]] bool overflow_before() const {

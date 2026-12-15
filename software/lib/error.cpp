@@ -90,6 +90,8 @@ std::string to_string(const Error& e) {
       return ring_entry("order entry of no pending order", e);
     case Error::Code::kLostUnflagged:
       return ring_entry("order lost without an overflow_before", e);
+    case Error::Code::kItchEntry:
+      return ring_entry("ITCH entry whose kind, class and type do not go together", e);
   }
   return std::format("{} (register 0x{:04x}, read 0x{:08x}, code {})", what, e.addr, e.value,
                      std::to_underlying(e.code));

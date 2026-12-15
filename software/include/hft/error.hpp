@@ -44,6 +44,9 @@ struct Error {
     // An order entry OrderGateway cannot place (addr = the entry's ring_idx):
     kUnknownOrder,   // names no pending order of the gateway (value: see OrderGateway::on_entry)
     kLostUnflagged,  // a Lost order without an overflow_before since it was sent (value: its id)
+    // An ITCH or ITCH_RAW entry whose kind, class and type do not go together (itch::decode; addr =
+    // the entry's ring_idx, value = kind << 16 | itch_class << 8 | type).
+    kItchEntry,
   };
 
   Code code;
