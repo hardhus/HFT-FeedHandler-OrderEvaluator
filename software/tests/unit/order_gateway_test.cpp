@@ -759,11 +759,19 @@ TEST(OrderGateway, AfterAResetTheNextUserRefNumIsAboveEveryOneSeenByM) {
   seen.load();
   EXPECT_EQ(loaded_userref(seen), 1001 + hft::kResetUnseenSent);
 
-  Core kept;  // nothing seen: the kept userref_next, 1
+  Core kept;  // the kept userref_next, 500, above the largest seen + 1
   kept.load();
+  ASSERT_TRUE(kept.driver().set_userref_next(500).has_value());
+  ASSERT_EQ(events(kept.sent_hw(10)).size(), 1);
   ASSERT_TRUE(kept.gw().after_reset(kept.driver(), kept.ring()).has_value());
   kept.load();
-  EXPECT_EQ(loaded_userref(kept), 1 + hft::kResetUnseenSent);
+  EXPECT_EQ(loaded_userref(kept), 500 + hft::kResetUnseenSent);
+
+  Core none;  // nothing seen: the kept userref_next, 1
+  none.load();
+  ASSERT_TRUE(none.gw().after_reset(none.driver(), none.ring()).has_value());
+  none.load();
+  EXPECT_EQ(loaded_userref(none), 1 + hft::kResetUnseenSent);
 }
 
 // B15: computed in 64 bits; above 2^32 - 1 it is an error, not a wrap. Nothing changes (the orders
