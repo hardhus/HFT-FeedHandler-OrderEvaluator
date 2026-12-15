@@ -121,6 +121,12 @@ class EventRing {
   [[nodiscard]] uint32_t update_every() const { return update_every_; }
   [[nodiscard]] const RingStats& stats() const { return stats_; }
 
+  // Slow path (audit/22 R5): whether poll() would take the next entry now (both ctrl bytes in its
+  // phase; a slot with one line written is not), without taking it; and the error poll() keeps.
+  // OrderGateway::after_reset() asks both: the ring must be read to its end, with no error.
+  [[nodiscard]] bool next_ready() const;
+  [[nodiscard]] const std::optional<Error>& error() const { return error_; }
+
  private:
   static_assert(std::atomic_ref<std::byte>::is_always_lock_free);
   static_assert(std::atomic_ref<std::byte>::required_alignment == 1);
@@ -133,6 +139,9 @@ class EventRing {
         update_every_(update_every),
         idx_(start) {}
   Result<bool> fail(Error::Code code, uint32_t value);
+  // Entry idx_'s slot, and the phase its ctrl bytes show once it is written.
+  [[nodiscard]] std::byte* slot() const;
+  [[nodiscard]] uint8_t phase() const;
 
   Device* dev_;
   std::span<std::byte> memory_;

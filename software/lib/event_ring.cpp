@@ -53,11 +53,24 @@ Result<bool> EventRing::fail(Error::Code code, uint32_t value) {
   return std::unexpected(*error_);
 }
 
+std::byte* EventRing::slot() const {
+  const std::size_t n = idx_ & ((uint64_t{1} << size_log2_) - 1);
+  return memory_.data() + (n * desc::kEntryBytes);
+}
+
+uint8_t EventRing::phase() const { return ((idx_ >> size_log2_) & 1U) == 0 ? desc::kCtrlPhase : 0; }
+
+bool EventRing::next_ready() const {
+  std::byte* const entry = slot();
+  const uint8_t want = phase();
+  return (load_acquire(entry[kCtrl0]) & desc::kCtrlPhase) == want &&
+         (load_acquire(entry[kCtrl1]) & desc::kCtrlPhase) == want;
+}
+
 Result<bool> EventRing::poll(Entry& out) {
   if (error_) return std::unexpected(*error_);
-  const std::size_t slot = idx_ & ((uint64_t{1} << size_log2_) - 1);
-  std::byte* const entry = memory_.data() + (slot * desc::kEntryBytes);
-  const uint8_t want = ((idx_ >> size_log2_) & 1U) == 0 ? desc::kCtrlPhase : 0;
+  std::byte* const entry = slot();
+  const uint8_t want = phase();
   const uint8_t ctrl0 = load_acquire(entry[kCtrl0]);
   if ((ctrl0 & desc::kCtrlPhase) != want) return false;
   const uint8_t ctrl1 = load_acquire(entry[kCtrl1]);

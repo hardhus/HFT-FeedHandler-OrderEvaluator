@@ -30,7 +30,11 @@ struct Error {
     kOrderTableFull,  // the order's slot holds a pending order (addr of MBOX_SEND, its OrderId)
     kRingWriteError,  // RING_BRESP_ERR is not 0: an entry write failed (addr of its LO, the count)
     kNotCaughtUp,     // reconcile_end() before the consumer reached reconcile_begin()'s index, or
-                      // with none begun (addr of RING_DONE_IDX, the index; 0xFFFFFFFF: none)
+                      // with none begun (addr of RING_DONE_IDX, the index; 0xFFFFFFFF: none), or
+                      // after_reset() with an entry still to read (addr of CONS_IDX, the index)
+    kUserrefStale,  // set_kill(false) after a reset with no fresh UserRefNum (addr of RISK_CTRL, 0)
+    kUserrefExhausted,  // after_reset(): the next safe UserRefNum is above 2^32 - 1 (addr of
+                        // TX_USERREF_NEXT, the largest UserRefNum seen)
     // A ring entry with both phases in that breaks a check (EventRing; addr = the low 32 bits of
     // the entry's index):
     kRingCtrlMismatch,  // the two ctrl bytes differ (value: ctrl0 << 8 | ctrl1)

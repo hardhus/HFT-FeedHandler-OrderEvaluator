@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include "gen/event_desc.h"
+#include "hft/config.hpp"
 #include "hft/counters.hpp"
 #include "hft/csr.hpp"
 #include "hft/device.hpp"
@@ -251,9 +252,9 @@ Error timeout(uint32_t addr, uint64_t value) {
 }  // namespace
 
 // risk_check's queue empty, cancels drained (B12): TX_USERREF_NEXT with the core's own value.
-Result<void> OrderGateway::probe_empty(Driver& driver) {
+Result<void> OrderGateway::probe_empty(Driver& driver) const {
   for (unsigned i = 0; i < settle_tries_; ++i) {
-    const auto r = driver.set_userref_next(csr::read(*dev_, csr::kTxUserref));
+    const auto r = driver.probe_userref();
     if (r) return {};
     if (r.error().code != Error::Code::kUserrefIgnored) return r;
   }
@@ -308,17 +309,44 @@ Result<std::span<const OrderEvent>> OrderGateway::reconcile_end(uint32_t consume
   if (!reconcile_) return not_yet(kNotOurs);
   const Reconcile rec = *reconcile_;
   if (static_cast<int32_t>(consumed - rec.done_idx) < 0) return not_yet(rec.done_idx);
+  const std::size_t n = close_pending(rec.below, OrderFate::kLost, LostBy::kReconcile);
+  reconcile_.reset();
+  return std::span<const OrderEvent>(events_.data(), n);
+}
+
+std::size_t OrderGateway::close_pending(OrderId below, OrderFate fate, LostBy lost_by) {
   std::size_t n = 0;
-  for (OrderId j = oldest_; j < rec.below; ++j) {
+  for (OrderId j = oldest_; j < below; ++j) {
     Slot* s = pending_slot(j);
     if (s == nullptr) continue;
-    events_.at(n++) = OrderEvent{.fate = OrderFate::kLost,
-                                 .source = OrderSource::kHost,
-                                 .id = j,
-                                 .lost_by = LostBy::kReconcile,
-                                 .order = s->order};
+    events_.at(n++) = OrderEvent{
+        .fate = fate, .source = OrderSource::kHost, .id = j, .lost_by = lost_by, .order = s->order};
     resolve(*s);
   }
+  return n;
+}
+
+Result<std::span<const OrderEvent>> OrderGateway::after_reset(Driver& driver,
+                                                              const EventRing& ring) {
+  credit_ = 0;  // B8
+  const auto refuse = [](Error::Code code, uint32_t addr, uint32_t value) {
+    return std::unexpected(Error{.code = code, .addr = addr, .value = value});
+  };
+  if (error_) return std::unexpected(*error_);
+  if (ring.error()) return std::unexpected(*ring.error());
+  if (ring.next_ready()) {
+    return refuse(Error::Code::kNotCaughtUp, csr::kConsIdx.addr(),
+                  static_cast<uint32_t>(ring.index()));
+  }
+  const std::optional<OrderPathConfig>& order = driver.config().order;
+  if (!order) return refuse(Error::Code::kNoOrderPath, csr::kTxUserrefNext.addr(), 0);
+  const uint64_t next =
+      std::max(uint64_t{max_user_ref_} + 1, uint64_t{order->userref_next}) + kResetUnseenSent;
+  if (next > UINT32_MAX)
+    return refuse(Error::Code::kUserrefExhausted, csr::kTxUserrefNext.addr(), max_user_ref_);
+  driver.keep_fresh_userref(static_cast<uint32_t>(next));
+  const std::size_t n = close_pending(next_, OrderFate::kUnresolved, LostBy::kNone);
+  spent_ += n;  // B17: unknown counts as spent
   reconcile_.reset();
   return std::span<const OrderEvent>(events_.data(), n);
 }

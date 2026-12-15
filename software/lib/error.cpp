@@ -66,7 +66,13 @@ std::string to_string(const Error& e) {
       what = "ring entry write failed (BRESP)";
       break;
     case Error::Code::kNotCaughtUp:
-      what = "reconcile end before the consumer reached its index";
+      what = "the consumer has not read the ring to the index it must reach";
+      break;
+    case Error::Code::kUserrefStale:
+      what = "order path not opened: no fresh UserRefNum since the reset";
+      break;
+    case Error::Code::kUserrefExhausted:
+      what = "no safe UserRefNum left after the reset";
       break;
     case Error::Code::kRingMemory:
       return std::format("ring memory could not be mapped (errno {}: {}, code {})", e.value,

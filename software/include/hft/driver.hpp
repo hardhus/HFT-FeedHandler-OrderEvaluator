@@ -19,6 +19,14 @@
 // commands only after every MBOX_SEND before them has been decided, and a kill written after one
 // waits for it (core README "Kill switch latency"). kill and tx_en are levels the driver keeps: a
 // load writes tx_en as kept and releases kill only if it was not set.
+//
+// A load after the first one that completed is a load after a reset (audit/22 R1; a second load
+// is made only then): it leaves the order path closed. kill stays 1 (killed() is true after it),
+// no RULE_ARM, no BUDGET_ADD and the kept budget_add 0, so no budget is given twice; opening the
+// path again is the caller's call. Its UserRefNum is stale (R4: the reset may have erased
+// ORDER_SENT entries, and the exchange ignores an order whose number is not above every earlier
+// one) unless OrderGateway::after_reset() gave a fresh one since the last load: while stale,
+// set_kill(false) fails with kUserrefStale and only set_userref_next() clears it.
 #pragma once
 
 #include <cstddef>
@@ -81,8 +89,13 @@ class Driver {
   // Order path commands. Each fails with kNoOrderPath (nothing written) without an order path in
   // the Config, and changes the kept Config only when the core took it.
   //
+  // The health check's RESET_SEEN read (slow path): true when the core was reset since the last
+  // load. Then: read the ring to its end, OrderGateway::after_reset(), load(), restart the ring.
+  [[nodiscard]] bool reset_seen();
+
   // RISK_CTRL.kill and TX_CTRL.tx_en: direct levels. A kill rise or a tx_en fall cancels the
-  // orders queued for TX; kill also disarms every rule.
+  // orders queued for TX; kill also disarms every rule. set_kill(false) fails with kUserrefStale
+  // (nothing written) while the UserRefNum is stale.
   Result<void> set_kill(bool on);
   Result<void> set_tx_en(bool on);
   [[nodiscard]] bool killed() const { return killed_; }
@@ -106,17 +119,29 @@ class Driver {
   // core keeps its previous TX configuration, and so does the kept Config).
   Result<void> commit_tx(const TxConfig& tx);
   // TX_USERREF_NEXT (kBadConfig for 0). The core takes it only while kill = 1 and no order is
-  // queued: else kUserrefIgnored.
+  // queued: else kUserrefIgnored. Taken, it clears the stale UserRefNum.
   Result<void> set_userref_next(uint32_t value);
+  // OrderGateway::reconcile_begin()'s probe (audit/22 question 8): TX_USERREF read and written
+  // back to TX_USERREF_NEXT, with set_userref_next()'s errors (kBadConfig for a TX_USERREF of 0).
+  // It keeps a stale UserRefNum stale: the value it writes is the core's own.
+  Result<void> probe_userref();
+  [[nodiscard]] bool userref_stale() const { return userref_stale_; }
 
  private:
+  // Only OrderGateway::after_reset() may say a UserRefNum is fresh (R4): it computes it from what
+  // the ring showed. A public setter would let any call open the path with a number too small.
+  friend class OrderGateway;
+  // The fresh next UserRefNum for the next load, kept as userref_next; that load, once it
+  // completes, takes it and is not stale. With an order path (after_reset() checks).
+  void keep_fresh_userref(uint32_t value);
+
   Result<void> check_ring_memory();
-  Result<void> load_once();
+  Result<void> load_once(bool reload);
   void load_net();
   Result<void> load_ring();
   void load_feed();
-  Result<void> load_order(const OrderPathConfig& order);
-  Result<void> load_rules(const OrderPathConfig& order);
+  Result<void> load_order(const OrderPathConfig& order, bool reload);
+  Result<void> load_rules(const OrderPathConfig& order, bool reload);
   Result<void> load_tx(const OrderPathConfig& order);
   Result<void> write_rule(unsigned n, const Rule& rule);
   Result<void> write_tx(const TxConfig& tx);
@@ -130,6 +155,8 @@ class Driver {
   uint64_t loads_ = 0;
   bool killed_ = false;  // the levels a load leaves (with an order path)
   bool tx_en_ = true;
+  bool fresh_userref_ = false;  // keep_fresh_userref() since the last load that completed
+  bool userref_stale_ = false;
   std::optional<uint32_t> late_seq_;  // STATS_SEQ a timed-out snapshot request left unchanged
 };
 

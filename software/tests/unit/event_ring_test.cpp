@@ -166,19 +166,26 @@ TEST(EventRingCreate, TakesUpdateEveryFrom1ToNAndDefaultsToAQuarter) {
             bad(csr::kConsIdx.addr(), kN + 1));
 }
 
+// next_ready() (audit/22 R5) says what poll() is about to do, without taking the entry.
 TEST(EventRing, TakesAnEntryOnlyWhenBothLinesShowThePhase) {
   for (const int first : {0, 1}) {
     Quiet ring;
     EventRing r = make(ring.dev());
     Entry e;
+    EXPECT_FALSE(r.next_ready());
     EXPECT_EQ(r.poll(e), false);  // zeroed memory: phase 0, the first pass wants 1
     ring.write(0, desc::Kind::GAP, first);
+    EXPECT_FALSE(r.next_ready()) << "line " << first << " alone";
     EXPECT_EQ(r.poll(e), false) << "line " << first << " alone";
     EXPECT_EQ(e.kind(), desc::Kind{0}) << "out untouched";
     ring.write(0, desc::Kind::GAP, 1 - first);
+    EXPECT_TRUE(r.next_ready());
+    EXPECT_TRUE(r.next_ready());  // still there: not taken
+    EXPECT_EQ(r.index(), 0U);
     EXPECT_EQ(r.poll(e), true);
     EXPECT_EQ(e.kind(), desc::Kind::GAP);
     EXPECT_EQ(r.index(), 1U);
+    EXPECT_FALSE(r.next_ready());
     EXPECT_EQ(r.poll(e), false);
   }
 }
@@ -191,11 +198,14 @@ TEST(EventRing, FlipsThePhaseAtTheWrapAndWaitsOnTheLastPassesLines) {
   Entry e;
   for (uint64_t k = 0; k < kRun; ++k) {
     if (k >= kN) {
+      EXPECT_FALSE(r.next_ready()) << k << ": the last pass's entry";
       EXPECT_EQ(r.poll(e), false) << k << ": the last pass's entry";
       ring.write(k, desc::Kind::EOS, static_cast<int>(k % 2));
+      EXPECT_FALSE(r.next_ready()) << k << ": one line of the new entry";
       EXPECT_EQ(r.poll(e), false) << k << ": one line of the new entry";
     }
     ring.write(k);
+    EXPECT_TRUE(r.next_ready()) << k;
     ASSERT_EQ(r.poll(e), true) << k;
     EXPECT_EQ(e.ring_idx(), k);
   }
@@ -211,7 +221,9 @@ TEST(EventRing, RefusesDifferingCtrlBytesAndKeepsTheError) {
   img[kCtrl1] = std::byte{desc::kCtrlPhase | 2};  // phase right, version 2 in line 1 only
   ring.write_image(1, img);
   const Error want{.code = Error::Code::kRingCtrlMismatch, .addr = 1, .value = 0x8182};
+  EXPECT_FALSE(r.error().has_value());
   EXPECT_EQ(error_of(r.poll(e)), want);
+  EXPECT_EQ(r.error(), want);
   ring.write(1);  // a good entry now: the ring is not trusted any more
   EXPECT_EQ(error_of(r.poll(e)), want);
   EXPECT_EQ(r.index(), 1U);
@@ -351,6 +363,7 @@ TEST(EventRing, RestartStartsAgainAtEntry0AndForgetsTheRun) {
 
   std::ranges::fill(ring.memory(), std::byte{0});  // the load
   r.restart();
+  EXPECT_FALSE(r.error().has_value());
   EXPECT_EQ(r.index(), 0U);
   EXPECT_EQ(r.stats().entries, 0U);
   EXPECT_EQ(r.stats().overflow_before, 0U);

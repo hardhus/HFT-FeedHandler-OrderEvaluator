@@ -106,6 +106,8 @@ TEST(Driver, WithoutAnOrderPathKillStaysOn) {
   EXPECT_CALL(dev, csr_write32(csr::kTxUserrefNext.addr(), _)).Times(0);
   Driver d(dev, feed_only());
   EXPECT_TRUE(d.load().has_value());
+  EXPECT_TRUE(d.load().has_value());  // after a reset: no order path, no UserRefNum to be stale
+  EXPECT_FALSE(d.userref_stale());
 }
 
 // Contract step 5: one FEED_COMMIT write, with resync if asked; it counts once in cfg_epoch.
@@ -519,14 +521,20 @@ TEST(Driver, ALoadKeepsTheKillAndTxEnTheCommandsSet) {
   ASSERT_TRUE(d.load().has_value());
   dev.settle();
 
-  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 0)).Times(2);  // the command, then the load
+  // That load came after a reset: its UserRefNum is stale until one is set (R4). Then kill is
+  // released by the command only: a load after a reset keeps it on (R1); tx_en as kept.
+  ASSERT_TRUE(d.set_userref_next(50).has_value());
+  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 0));
   EXPECT_CALL(dev, csr_write32(csr::kTxCtrl.addr(), 1)).Times(2);
   ASSERT_TRUE(d.set_kill(false).has_value());
   ASSERT_TRUE(d.set_tx_en(true).has_value());
   ASSERT_TRUE(d.load().has_value());
+  EXPECT_TRUE(d.killed());
+  EXPECT_TRUE(d.tx_enabled());
 }
 
-// B5: what a command changed is what the next load writes.
+// B5: what a command changed is what the next load writes; but not the budget, which a load after
+// a reset does not give again (R1).
 TEST(Driver, ALoadWritesWhatTheCommandsChanged) {
   Core dev;
   Driver d(dev, config());
@@ -555,9 +563,94 @@ TEST(Driver, ALoadWritesWhatTheCommandsChanged) {
   EXPECT_EQ(kept(d).budget_add, 123);
   EXPECT_EQ(kept(d).userref_next, 9);
   EXPECT_CALL(dev, csr_write32(csr::kMaxQty.addr(), 10));
-  EXPECT_CALL(dev, csr_write32(csr::kBudgetAdd.addr(), 123));
+  EXPECT_CALL(dev, csr_write32(csr::kBudgetAdd.addr(), _)).Times(0);
   EXPECT_CALL(dev, csr_write32(csr::kTxUserrefNext.addr(), 9));
   ASSERT_TRUE(d.load().has_value());
+  EXPECT_EQ(kept(d).budget_add, 0);
+}
+
+// R1: the first load opens the path; every later one comes after a reset and leaves it closed:
+// kill stays 1 (killed() and commit_tx() see it closed), no rule armed, no budget, the kept budget
+// 0 (what was added before the reset is not given twice). The rules are still committed.
+TEST(Driver, ALoadAfterAResetLeavesThePathClosed) {
+  Core dev;
+  Config c = config({0, 3});
+  c.order->budget_add = 10;  // NOLINT(bugprone-unchecked-optional-access): config() sets it
+  Driver d(dev, c);
+  EXPECT_CALL(dev, csr_write32(csr::kBudgetAdd.addr(), 10));
+  EXPECT_CALL(dev, csr_write32(csr::kRuleArm.addr(), 0b1001));
+  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 0));
+  ASSERT_TRUE(d.load().has_value());
+  EXPECT_FALSE(d.killed());
+  ASSERT_TRUE(d.add_budget(5).has_value());
+  dev.settle();
+
+  for (int reload = 0; reload < 2; ++reload) {
+    EXPECT_CALL(dev, csr_write32(csr::kBudgetAdd.addr(), _)).Times(0);
+    EXPECT_CALL(dev, csr_write32(csr::kRuleArm.addr(), _)).Times(0);
+    EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), _)).Times(0);
+    EXPECT_CALL(dev, csr_write32(csr::kRuleSel.addr(), 0));
+    EXPECT_CALL(dev, csr_write32(csr::kRuleSel.addr(), 3));
+    EXPECT_CALL(dev, csr_write32(csr::kTxCtrl.addr(), 1));
+    ASSERT_TRUE(d.load().has_value()) << reload;
+    EXPECT_TRUE(d.killed()) << reload;
+    EXPECT_EQ(kept(d).budget_add, 0) << reload;
+    dev.settle();
+    EXPECT_TRUE(d.commit_tx({}).has_value()) << reload;  // closed: no kPathOpen
+    ASSERT_TRUE(d.set_userref_next(9).has_value());
+    ASSERT_TRUE(d.set_kill(false).has_value());
+  }
+}
+
+// R4: after a load after a reset with no fresh UserRefNum, kill is not released (nothing written)
+// until set_userref_next() takes one. Raising kill still works, and reconcile's probe writes the
+// core's own value back without clearing it. The first load is not stale.
+TEST(Driver, AStaleUserRefNumKeepsTheKillOn) {
+  Core dev;
+  Driver d(dev, config());
+  ASSERT_TRUE(d.load().has_value());
+  EXPECT_FALSE(d.userref_stale());
+  ASSERT_TRUE(d.set_kill(true).has_value());
+  ASSERT_TRUE(d.set_kill(false).has_value());
+  ASSERT_TRUE(d.load().has_value());
+  EXPECT_TRUE(d.userref_stale());
+  dev.settle();
+
+  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 0)).Times(0);
+  EXPECT_THAT(d.set_kill(false), Fails(Error::Code::kUserrefStale, csr::kRiskCtrl.addr(), 0));
+  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 1));
+  ASSERT_TRUE(d.set_kill(true).has_value());
+  {
+    const InSequence seq;
+    EXPECT_CALL(dev, csr_read32(csr::kTxUserref.addr())).WillOnce(Return(70));
+    EXPECT_CALL(dev, csr_write32(csr::kTxUserrefNext.addr(), 70));
+  }
+  ASSERT_TRUE(d.probe_userref().has_value());
+  EXPECT_EQ(kept(d).userref_next, 70);
+  EXPECT_TRUE(d.userref_stale());
+  EXPECT_THAT(d.set_kill(false), Fails(Error::Code::kUserrefStale, csr::kRiskCtrl.addr(), 0));
+  // A value the core ignores clears nothing either.
+  EXPECT_CALL(dev, csr_read32(csr::kTxStatus.addr())).WillOnce(Return(5)).RetiresOnSaturation();
+  EXPECT_FALSE(d.set_userref_next(80).has_value());
+  EXPECT_TRUE(d.userref_stale());
+  dev.settle();
+
+  ASSERT_TRUE(d.set_userref_next(80).has_value());
+  EXPECT_FALSE(d.userref_stale());
+  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 0));
+  ASSERT_TRUE(d.set_kill(false).has_value());
+}
+
+TEST(Driver, ReadsResetSeen) {
+  Core dev;
+  Driver d(dev, config());
+  EXPECT_CALL(dev, csr_read32(csr::kResetSeen.addr()))
+      .WillOnce(Return(1))
+      .WillOnce(Return(0))
+      .WillOnce(Return(0xFFFF'FFFE));  // bit 0 only
+  EXPECT_TRUE(d.reset_seen());
+  EXPECT_FALSE(d.reset_seen());
+  EXPECT_FALSE(d.reset_seen());
 }
 
 // The kept budget saturates as the core's does (core README, Spend).

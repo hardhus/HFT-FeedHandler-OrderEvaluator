@@ -169,17 +169,6 @@ TEST(OrderGateway, AMailboxFullSendWritesNothing) {
   EXPECT_FALSE(g.send(order()).has_value());
 }
 
-// B8: after a load the sends MBOX_SPACE allowed before are forgotten.
-TEST(OrderGateway, ReadsMboxSpaceAgainAfterARestart) {
-  NiceMock<hft::MockDevice> dev;
-  EXPECT_CALL(dev, csr_read32(csr::kMboxSpace.addr())).Times(2).WillRepeatedly(Return(16));
-  OrderGateway g = gateway(dev);
-  EXPECT_TRUE(g.send(order()).has_value());
-  EXPECT_TRUE(g.send(order()).has_value());
-  g.restart();
-  EXPECT_TRUE(g.send(order()).has_value());
-}
-
 // ---- Fates (audit/22 S4) ----
 
 namespace desc = hft::desc;
@@ -235,7 +224,27 @@ class Core {
       if (k == 'w' && a == addr) out.push_back(v);
     return out;
   }
+  std::size_t count(char kind, uint32_t addr) const {
+    return static_cast<std::size_t>(std::ranges::count_if(regs_.log, [&](const auto& a) {
+      return std::get<0>(a) == kind && std::get<1>(a) == addr;
+    }));
+  }
   hft::Driver& driver() { return driver_; }
+  hft::EventRing& ring() { return ring_; }
+  // A Driver with no order path, on the same device.
+  hft::Driver feed_only_driver() {
+    hft::Config c = order_path();
+    c.order.reset();
+    return {dev_, c};
+  }
+  // Driver::load() as a core answers it; the ring starts again at entry 0.
+  void load() {
+    script(csr::kId.addr(), {hft::kCoreId});
+    script(csr::kVersion.addr(), {0x0005'0005});
+    script(csr::kTxStatus.addr(), {1});
+    if (!driver_.load()) throw std::runtime_error("load");
+    ring_.restart();
+  }
 
   OrderGateway& gw() { return gw_; }
   hft::OrderId send() {
@@ -247,6 +256,16 @@ class Core {
   // Entry k of the run with the common fields set, through the ring.
   template <class E>
   hft::Result<std::span<const OrderEvent>> feed(const E& in, desc::Kind kind, uint8_t flags = 0) {
+    write(in, kind, flags);
+    hft::Entry entry;
+    const auto got = ring_.poll(entry);
+    if (!got || !*got) throw std::runtime_error("poll");
+    last_idx_ = static_cast<uint32_t>(ring_.index() - 1);
+    return gw_.on_entry(entry);
+  }
+  // The same entry into the ring's memory only, as entry index().
+  template <class E>
+  void write(const E& in, desc::Kind kind, uint8_t flags = 0) {
     E e = in;
     const uint64_t k = ring_.index();
     e.ring_idx = static_cast<uint32_t>(k);
@@ -259,11 +278,6 @@ class Core {
     const auto img = std::bit_cast<std::array<std::byte, desc::kEntryBytes>>(e);
     const std::size_t at = (k & ((1U << kRingLog2) - 1)) * desc::kEntryBytes;
     std::ranges::copy(img, region_.bytes().subspan(at).begin());
-    hft::Entry entry;
-    const auto got = ring_.poll(entry);
-    if (!got || !*got) throw std::runtime_error("poll");
-    last_idx_ = static_cast<uint32_t>(k);
-    return gw_.on_entry(entry);
   }
 
   // Entries as the core writes them; the ClOrdID of a host order is the gateway's.
@@ -282,6 +296,13 @@ class Core {
     return feed(e, desc::Kind::RISK_REJECT, flags);
   }
   auto itch(uint8_t flags = 0) { return feed(desc::ItchEntry{}, desc::Kind::ITCH, flags); }
+  auto sent_hw(uint32_t user_ref) {
+    desc::OrderSentEntry e = sent_fields();
+    e.user_ref = user_ref;
+    e.source = 1;
+    put_clordid(e.clordid, "HW000000000   ");
+    return feed(e, desc::Kind::ORDER_SENT);
+  }
 
   static desc::OrderSentEntry sent_fields() {
     desc::OrderSentEntry e{};
@@ -652,6 +673,185 @@ TEST(OrderGateway, ASendWhoseSlotIsHeldIsRefusedBeforeAnyAccess) {
       (Error{.code = Error::Code::kOrderTableFull, .addr = csr::kMboxSend.addr(), .value = 0}));
   EXPECT_EQ(g.next_id(), hft::kPendingSlots);
   EXPECT_EQ(g.pending(), hft::kPendingSlots);
+}
+
+// ---- after a reset (audit/22 S6) ----
+
+constexpr uint32_t kUserrefNext = csr::kTxUserrefNext.addr();
+
+// The last value the loads wrote to TX_USERREF_NEXT.
+uint32_t loaded_userref(const Core& c) {
+  const auto w = c.writes(kUserrefNext);
+  if (w.empty()) throw std::runtime_error("no TX_USERREF_NEXT");
+  return w.back();
+}
+
+// Every order still pending is Unresolved, in send order, and counted as spent (B17); the sends
+// MBOX_SPACE allowed and a reconcile begun are forgotten (B8); the next load takes the fresh
+// UserRefNum, here the kept one (the reconcile's probe kept 77) + M, and the path may open.
+TEST(OrderGateway, AfterAResetThePendingOrdersAreUnresolved) {
+  Core c;
+  c.load();
+  for (hft::OrderId i = 0; i < 4; ++i) ASSERT_EQ(c.send(), i);
+  ASSERT_EQ(events(c.sent_hw(40)).size(), 1);
+  ASSERT_EQ(events(c.rejected_host(1, 4)).size(), 1);  // LOCATE
+  settling(c);
+  ASSERT_EQ(c.gw().reconcile_begin(c.driver()), 1234);
+
+  const auto e = events(c.gw().after_reset(c.driver(), c.ring()));
+  ASSERT_EQ(e.size(), 3);
+  const std::array<hft::OrderId, 3> ids{0, 2, 3};
+  for (std::size_t i = 0; i < e.size(); ++i) {
+    EXPECT_EQ(e[i].fate, OrderFate::kUnresolved);
+    EXPECT_EQ(e[i].source, OrderSource::kHost);
+    EXPECT_EQ(e[i].id, ids.at(i));
+    EXPECT_EQ(e[i].lost_by, hft::LostBy::kNone);
+    EXPECT_EQ(e[i].ts, 0);
+    EXPECT_EQ(e[i].order, order());
+  }
+  EXPECT_EQ(c.gw().pending(), 0);
+  EXPECT_EQ(c.gw().budget_spent(), 4);
+  EXPECT_EQ(c.gw().reconcile_end(1234).error(),
+            (Error{.code = Error::Code::kNotCaughtUp, .addr = kDone, .value = 0xFFFF'FFFF}));
+
+  c.load();
+  EXPECT_EQ(loaded_userref(c), 77 + hft::kResetUnseenSent);
+  EXPECT_FALSE(c.driver().userref_stale());
+  EXPECT_TRUE(c.driver().killed());
+  EXPECT_TRUE(c.driver().set_kill(false).has_value());
+  const std::size_t space = c.count('r', csr::kMboxSpace.addr());
+  ASSERT_EQ(c.send(), 4);
+  EXPECT_EQ(c.count('r', csr::kMboxSpace.addr()), space + 1);
+}
+
+// R4: after_reset()'s value is kept as userref_next and taken by the next load that completes,
+// not by a failed one, and through a reset during the load; the load after that needs a fresh one
+// again. Only after_reset() can give one (Driver::keep_fresh_userref() is private).
+TEST(OrderGateway, AFreshUserRefNumIsTakenByTheNextLoadThatCompletes) {
+  constexpr uint32_t kFresh = 1 + hft::kResetUnseenSent;
+  Core c;
+  c.load();
+  ASSERT_TRUE(c.gw().after_reset(c.driver(), c.ring()).has_value());
+  // NOLINTNEXTLINE(bugprone-unchecked-optional-access): Core's Driver has an order path
+  EXPECT_EQ(c.driver().config().order->userref_next, kFresh);
+  c.script(csr::kId.addr(), {0});
+  ASSERT_FALSE(c.driver().load().has_value());
+  const std::size_t before = c.writes(kUserrefNext).size();
+  c.script(csr::kResetSeen.addr(), {1, 0});
+  c.load();
+  EXPECT_EQ(c.writes(kUserrefNext).size(), before + 2);  // both tries of the load
+  EXPECT_EQ(loaded_userref(c), kFresh);
+  EXPECT_FALSE(c.driver().userref_stale());
+  ASSERT_TRUE(c.driver().set_kill(false).has_value());
+
+  c.load();  // another reset, no after_reset()
+  EXPECT_TRUE(c.driver().userref_stale());
+  EXPECT_EQ(c.driver().set_kill(false).error().code, Error::Code::kUserrefStale);
+}
+
+// max(the largest seen + 1, the kept userref_next) + M, both ways: the largest seen, not the last.
+TEST(OrderGateway, AfterAResetTheNextUserRefNumIsAboveEveryOneSeenByM) {
+  Core seen;
+  seen.load();
+  ASSERT_EQ(events(seen.sent_hw(1000)).size(), 1);
+  ASSERT_EQ(events(seen.sent_hw(999)).size(), 1);
+  ASSERT_TRUE(seen.gw().after_reset(seen.driver(), seen.ring()).has_value());
+  seen.load();
+  EXPECT_EQ(loaded_userref(seen), 1001 + hft::kResetUnseenSent);
+
+  Core kept;  // nothing seen: the kept userref_next, 1
+  kept.load();
+  ASSERT_TRUE(kept.gw().after_reset(kept.driver(), kept.ring()).has_value());
+  kept.load();
+  EXPECT_EQ(loaded_userref(kept), 1 + hft::kResetUnseenSent);
+}
+
+// B15: computed in 64 bits; above 2^32 - 1 it is an error, not a wrap. Nothing changes (the orders
+// stay pending), no fresh value: the load leaves the path locked.
+TEST(OrderGateway, AfterAResetRunsOutOfUserRefNumsWithAnError) {
+  constexpr uint32_t kLast = UINT32_MAX - static_cast<uint32_t>(hft::kResetUnseenSent);
+  Core fits;
+  fits.load();
+  ASSERT_EQ(events(fits.sent_hw(kLast - 1)).size(), 1);
+  ASSERT_TRUE(fits.gw().after_reset(fits.driver(), fits.ring()).has_value());
+  fits.load();
+  EXPECT_EQ(loaded_userref(fits), UINT32_MAX);
+
+  Core c;
+  c.load();
+  ASSERT_EQ(c.send(), 0);
+  ASSERT_EQ(events(c.sent_hw(kLast)).size(), 1);
+  const auto r = c.gw().after_reset(c.driver(), c.ring());
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error(),
+            (Error{.code = Error::Code::kUserrefExhausted, .addr = kUserrefNext, .value = kLast}));
+  EXPECT_EQ(c.gw().pending(), 1);
+  EXPECT_EQ(c.gw().budget_spent(), 1);
+  c.load();
+  EXPECT_TRUE(c.driver().userref_stale());
+  EXPECT_EQ(c.driver().set_kill(false).error().code, Error::Code::kUserrefStale);
+}
+
+// R5 (B14): the ring must be read to its end, without an error, and the gateway must hold no
+// error: else after_reset() fails and changes nothing but the sends MBOX_SPACE allowed (B8), and
+// gives no fresh value.
+TEST(OrderGateway, AfterAResetNeedsTheRingReadToItsEnd) {
+  Core c;
+  c.load();
+  ASSERT_EQ(c.send(), 0);
+  ASSERT_TRUE(events(c.itch()).empty());
+  c.write(desc::ItchEntry{}, desc::Kind::ITCH);  // entry 1, not read
+  const auto r = c.gw().after_reset(c.driver(), c.ring());
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error(),
+            (Error{.code = Error::Code::kNotCaughtUp, .addr = csr::kConsIdx.addr(), .value = 1}));
+  EXPECT_EQ(c.gw().pending(), 1);
+  const std::size_t space = c.count('r', csr::kMboxSpace.addr());
+  ASSERT_EQ(c.send(), 1);
+  EXPECT_EQ(c.count('r', csr::kMboxSpace.addr()), space + 1);
+  c.load();
+  EXPECT_TRUE(c.driver().userref_stale());
+
+  // The same with the ring read to its end first: taken.
+  Core read;
+  read.load();
+  ASSERT_EQ(read.send(), 0);
+  read.write(desc::ItchEntry{}, desc::Kind::ITCH);
+  ASSERT_FALSE(read.gw().after_reset(read.driver(), read.ring()).has_value());
+  hft::Entry entry;
+  ASSERT_EQ(read.ring().poll(entry), true);
+  ASSERT_TRUE(read.gw().on_entry(entry).has_value());
+  ASSERT_EQ(events(read.gw().after_reset(read.driver(), read.ring())).size(), 1);
+  read.load();
+  EXPECT_FALSE(read.driver().userref_stale());
+}
+
+TEST(OrderGateway, AfterAResetRefusesABrokenRingOrGateway) {
+  Core ring;
+  ring.load();
+  ring.write(desc::EosEntry{}, static_cast<desc::Kind>(7));
+  hft::Entry e;
+  const auto polled = ring.ring().poll(e);
+  ASSERT_FALSE(polled.has_value());
+  EXPECT_EQ(ring.gw().after_reset(ring.driver(), ring.ring()).error(), polled.error());
+  ring.load();
+  EXPECT_TRUE(ring.driver().userref_stale());
+
+  Core lost;  // the gateway's kept error (B18 without a flag)
+  lost.load();
+  for (hft::OrderId i = 0; i < 2; ++i) ASSERT_EQ(lost.send(), i);
+  const auto broke = lost.sent_host(1, 3);
+  ASSERT_FALSE(broke.has_value());
+  EXPECT_EQ(lost.gw().after_reset(lost.driver(), lost.ring()).error(), broke.error());
+  EXPECT_EQ(lost.gw().pending(), 2);
+  lost.load();
+  EXPECT_TRUE(lost.driver().userref_stale());
+
+  Core none;  // a Driver with no order path
+  none.load();
+  hft::Driver feed = none.feed_only_driver();
+  EXPECT_EQ(none.gw().after_reset(feed, none.ring()).error(),
+            (Error{.code = Error::Code::kNoOrderPath, .addr = kUserrefNext, .value = 0}));
 }
 
 }  // namespace

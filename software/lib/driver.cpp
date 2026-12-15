@@ -59,11 +59,15 @@ Result<void> Driver::load() {
   if (auto r = validate(config_); !r) return r;
   if (auto r = check_ring_memory(); !r) return r;
   late_seq_.reset();  // a reset drops every request in flight
+  const bool reload = loads_ > 0;
   const unsigned attempts = std::max(options_.load_attempts, 1U);
   for (unsigned i = 0; i < attempts; ++i) {
-    if (auto r = load_once(); !r) return r;
+    if (auto r = load_once(reload); !r) return r;
     if (csr::ResetSeen::get(csr::read(*dev_, csr::kResetSeen)) == 0) {
       ++loads_;
+      // Taken only by a load that completed: a reset after it needs a fresh one again (R4).
+      if (reload && config_.order) userref_stale_ = !fresh_userref_;
+      fresh_userref_ = false;
       return {};
     }
   }
@@ -81,7 +85,7 @@ Result<void> Driver::check_ring_memory() {
   return {};
 }
 
-Result<void> Driver::load_once() {
+Result<void> Driver::load_once(bool reload) {
   Device& dev = *dev_;
   // 1
   if (const uint32_t id = csr::read(dev, csr::kId); id != kCoreId) {
@@ -107,8 +111,12 @@ Result<void> Driver::load_once() {
     return std::unexpected(r.error());
   }
   if (!config_.order) return {};
-  // 7, 8
-  if (auto r = load_order(*config_.order); !r) return r;
+  // 7, 8; after a reset the path stays closed (R1)
+  if (reload) {
+    killed_ = true;
+    config_.order->budget_add = 0;
+  }
+  if (auto r = load_order(*config_.order, reload); !r) return r;
   if (!killed_) csr::write(dev, csr::kRiskCtrl, csr::RiskCtrlKill::put(0));
   return {};
 }
@@ -167,17 +175,18 @@ void Driver::load_feed() {
   ++epoch_;  // one FEED_COMMIT write with commit set: one count (core README FEED, host rule 7)
 }
 
-Result<void> Driver::load_order(const OrderPathConfig& order) {
+Result<void> Driver::load_order(const OrderPathConfig& order, bool reload) {
   Device& dev = *dev_;
   write_limits(dev, order.risk);
   csr::write(dev, csr::kLocateAllow, order.locate_allow.words());
-  csr::write(dev, csr::kBudgetAdd, order.budget_add);
-  if (auto r = load_rules(order); !r) return r;
+  if (!reload) csr::write(dev, csr::kBudgetAdd, order.budget_add);
+  if (auto r = load_rules(order, reload); !r) return r;
   return load_tx(order);
 }
 
 // Only the rules in the config are written; the others keep their reset state (disarmed, error).
-Result<void> Driver::load_rules(const OrderPathConfig& order) {
+// After a reset none is armed.
+Result<void> Driver::load_rules(const OrderPathConfig& order, bool reload) {
   uint32_t armed = 0;
   for (uint32_t n = 0; n < order.rules.size(); ++n) {
     const std::optional<Rule>& slot = order.rules[n];
@@ -185,7 +194,7 @@ Result<void> Driver::load_rules(const OrderPathConfig& order) {
     if (auto r = write_rule(n, *slot); !r) return r;
     armed |= 1U << n;
   }
-  if (armed != 0) csr::write(*dev_, csr::kRuleArm, csr::RuleArmMask::put(armed));
+  if (armed != 0 && !reload) csr::write(*dev_, csr::kRuleArm, csr::RuleArmMask::put(armed));
   return {};
 }
 
@@ -246,8 +255,11 @@ Result<void> Driver::write_userref_next(uint32_t value) {
   return {};
 }
 
+bool Driver::reset_seen() { return csr::ResetSeen::get(csr::read(*dev_, csr::kResetSeen)) != 0; }
+
 Result<void> Driver::set_kill(bool on) {
   if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kRiskCtrl.addr(), 0);
+  if (!on && userref_stale_) return fail(Error::Code::kUserrefStale, csr::kRiskCtrl.addr(), 0);
   csr::write(*dev_, csr::kRiskCtrl, csr::RiskCtrlKill::put(on ? 1 : 0));
   killed_ = on;
   return {};
@@ -325,7 +337,23 @@ Result<void> Driver::set_userref_next(uint32_t value) {
   if (value == 0) return fail(Error::Code::kBadConfig, csr::kTxUserrefNext.addr(), 0);
   if (auto r = write_userref_next(value); !r) return r;
   config_.order->userref_next = value;
+  userref_stale_ = false;
   return {};
+}
+
+Result<void> Driver::probe_userref() {
+  if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kTxUserrefNext.addr(), 0);
+  const uint32_t value = csr::read(*dev_, csr::kTxUserref);
+  if (value == 0) return fail(Error::Code::kBadConfig, csr::kTxUserrefNext.addr(), 0);
+  if (auto r = write_userref_next(value); !r) return r;
+  config_.order->userref_next = value;
+  return {};
+}
+
+void Driver::keep_fresh_userref(uint32_t value) {
+  if (!config_.order) return;  // after_reset() refused it already
+  config_.order->userref_next = value;
+  fresh_userref_ = true;
 }
 
 Result<uint32_t> Driver::wait_stats_seq(uint32_t from) {

@@ -43,6 +43,18 @@
 // Lost: it was rejected at its decision and its entry lost (its flag may never come: it waits for
 // the next committed entry).
 //
+// After a reset (audit/22 S6): the caller reads the ring to its end and gives every entry to
+// on_entry() (B14: the ring memory is the host's, the reset did not erase it, but the next load
+// zeroes it), then after_reset() gives every order still pending as Unresolved (the reset erased
+// its entry, if it had one: it may have been sent), forgets the sends MBOX_SPACE allowed and a
+// reconcile begun, and gives the Driver the next safe UserRefNum: max(the largest one seen + 1,
+// the kept userref_next) + kResetUnseenSent, in 64 bits. UserRefNums are given in TX order and the
+// ORDER_SENT entries are committed in that order, with their ring credit reserved, so the ones the
+// reset erased come after the last one seen, at most kResetUnseenSent of them. This assumes
+// RING_BRESP_ERR = 0, as B18 does. A number lost is harmless; a number too small makes the exchange
+// ignore the orders that carry it. When the process restarts within the day, the first load's
+// userref_next is the operator's, as the prefix is.
+//
 // Hot path: no allocation, no exception; the virtual calls are the register accesses.
 #pragma once
 
@@ -66,6 +78,21 @@ inline constexpr std::size_t kStockBytes = 8;
 inline constexpr std::size_t kOrderIdDigits = 10;  // base 36: 36^10 > 3.6 * 10^15 orders
 inline constexpr std::size_t kPendingSlots = 64;   // a power of 2, above the 16 + 8 in flight
 
+// M (audit/22 S0): the ORDER_SENT entries a reset can erase once the ring memory was read to its
+// end, each term from the RTL (a selftest, test_cpp_rtl_constants.py, compares them). A platform
+// that builds HFT_Core with another RING_DEPTH_LOG2 changes kRingFifoLog2.
+namespace reset_unseen {
+inline constexpr uint64_t kTxBuilder = 1;     // order_tx_builder's ORDER_SENT register
+inline constexpr uint64_t kPackerQueue = 16;  // hft_pkg RISK_RING_CREDITS: event_packer's queue
+inline constexpr unsigned kRingFifoLog2 = 8;  // HFT_Core RING_DEPTH_LOG2: the FIFO to the writer
+inline constexpr uint64_t kWriterHeld = 1;    // the entry event_ring_writer took from the FIFO
+inline constexpr uint64_t kOutstanding = 4;   // event_ring_writer MAX_OUTSTANDING: bursts in flight
+}  // namespace reset_unseen
+inline constexpr uint64_t kResetUnseenSent = reset_unseen::kTxBuilder + reset_unseen::kPackerQueue +
+                                             (uint64_t{1} << reset_unseen::kRingFifoLog2) +
+                                             reset_unseen::kWriterHeld + reset_unseen::kOutstanding;
+static_assert(kResetUnseenSent == 278);
+
 using OrderId = uint64_t;
 using ClOrdId = std::array<uint8_t, kClOrdIdBytes>;
 
@@ -88,9 +115,10 @@ enum class RiskReason : uint8_t {
 enum class OrderSource : uint8_t { kRule = 1, kHost = 2 };
 
 enum class OrderFate : uint8_t {
-  kSent,      // ORDER_SENT: it left on the TX port
-  kRejected,  // RISK_REJECT: rejected at its decision, or cancelled in the TX queue
-  kLost,      // not sent: rejected at its decision, its entry lost (reason unknown)
+  kSent,        // ORDER_SENT: it left on the TX port
+  kRejected,    // RISK_REJECT: rejected at its decision, or cancelled in the TX queue
+  kLost,        // not sent: rejected at its decision, its entry lost (reason unknown)
+  kUnresolved,  // after_reset(): sent or not, the reset erased what would tell
 };
 
 enum class LostBy : uint8_t {
@@ -118,9 +146,9 @@ struct OrderEvent {
   uint32_t user_ref = 0;                  // kSent: the UserRefNum
   RiskReason reason = RiskReason::kNone;  // kRejected
   LostBy lost_by = LostBy::kNone;
-  uint64_t ts = 0;        // kSent: tx_ts; kRejected: reject_ts; kLost: 0
-  uint8_t cfg_epoch = 0;  // the entry's (passed on unchecked, audit/22 B9); kLost: 0
-  HostOrder order;        // the fields as the entry has them; kLost: as sent
+  uint64_t ts = 0;        // kSent: tx_ts; kRejected: reject_ts; kLost, kUnresolved: 0
+  uint8_t cfg_epoch = 0;  // the entry's (passed on unchecked, audit/22 B9); kLost, kUnresolved: 0
+  HostOrder order;        // the fields as the entry has them; kLost, kUnresolved: as sent
 };
 
 struct OrderGatewayOptions {
@@ -148,10 +176,6 @@ class OrderGateway {
   // holding the slot) or kMailboxFull (addr MBOX_SPACE, value 0), with nothing written.
   Result<OrderId> send(const HostOrder& order);
 
-  // After every Driver::load(): MBOX_SPACE reads 0 while the core is in reset, so the sends it
-  // allowed before are forgotten and it is read again.
-  void restart() { credit_ = 0; }
-
   // The fates this entry gives, in this order: the Lost ones in send order, then the entry's own;
   // none for an entry of kind 1..4. Valid until the next call. Errors, kept for every later call:
   // kUnknownOrder for a host order entry that names no pending order of this gateway (addr: the
@@ -170,9 +194,18 @@ class OrderGateway {
   // stay pending.
   Result<std::span<const OrderEvent>> reconcile_end(uint32_t consumed);
 
+  // Slow path, after a reset and before Driver::load(), with ring read to its end. The Unresolved
+  // orders, in send order. MBOX_SPACE is read again at the next send (it reads 0 while the core is
+  // in reset, B8) even when this fails. Errors, with nothing else changed and no fresh UserRefNum
+  // given (the load then leaves it stale): the gateway's kept error; the ring's
+  // (EventRing::error()); kNotCaughtUp (addr CONS_IDX, value the ring's index) while the next entry
+  // is in; kNoOrderPath; kUserrefExhausted.
+  Result<std::span<const OrderEvent>> after_reset(Driver& driver, const EventRing& ring);
+
   // Budget units the orders spent, as far as the ring says: every ORDER_SENT and every KILL or
   // TX_OFF RISK_REJECT (a cancel spent one; a decision's KILL or TX_OFF reject did not, but the
-  // entry does not tell them apart, B17), host and hardware. Never less than the core's.
+  // entry does not tell them apart, B17), host and hardware, and every Unresolved order. Never
+  // less than the core's.
   [[nodiscard]] uint64_t budget_spent() const { return spent_; }
   // The largest UserRefNum an ORDER_SENT showed, 0 before the first.
   [[nodiscard]] uint32_t max_user_ref() const { return max_user_ref_; }
@@ -200,12 +233,14 @@ class OrderGateway {
   // B18 at host order k's ORDER_SENT: the Lost events, from events_[0]; their count.
   Result<std::size_t> lose_before(OrderId k, uint32_t at);
   // reconcile_begin()'s three waits.
-  Result<void> probe_empty(Driver& driver);
+  Result<void> probe_empty(Driver& driver) const;
   Result<uint64_t> committed(Driver& driver) const;
   Result<void> written(Driver& driver, uint64_t committed) const;
   // An order entry's event: matched (host), counted, after the Lost ones.
   Result<std::span<const OrderEvent>> place(OrderEvent ev, uint8_t source, ClOrdIdView clordid,
                                             uint32_t at);
+  // Every pending order sent before below gets the fate, in send order; their count.
+  std::size_t close_pending(OrderId below, OrderFate fate, LostBy lost_by);
 
   OrderGateway(Device& dev, const ClOrdId& blank, std::size_t prefix_len, unsigned settle_tries)
       : dev_(&dev), blank_(blank), prefix_len_(prefix_len), settle_tries_(settle_tries) {}
