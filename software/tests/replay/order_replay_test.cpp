@@ -25,6 +25,7 @@
 #include "hft/error.hpp"
 #include "hft/event_ring.hpp"
 #include "hft/order_gateway.hpp"
+#include "order_lines.hpp"
 #include "replay_device.hpp"
 #include "replay_script.hpp"
 #include "vectors.hpp"
@@ -47,46 +48,6 @@ uint64_t hex(const std::vector<std::string>& w, std::size_t i) {
   return vectors::parse_hex(w.at(i));
 }
 
-HostOrder order_at(const std::vector<std::string>& w, std::size_t i) {
-  HostOrder o{.side = static_cast<uint8_t>(hex(w, i)),
-              .qty = static_cast<uint32_t>(hex(w, i + 1)),
-              .price = static_cast<uint32_t>(hex(w, i + 2)),
-              .locate = static_cast<uint16_t>(hex(w, i + 3)),
-              .tif = static_cast<uint8_t>(hex(w, i + 5))};
-  const auto stock = vectors::parse_bytes(w.at(i + 4));
-  if (stock.size() != o.stock.size()) throw std::runtime_error("a stock is 8 bytes");
-  for (std::size_t k = 0; k < stock.size(); ++k) o.stock.at(k) = stock[k];
-  return o;
-}
-
-// An event and the ring index of the entry that gave it, as one line: a mismatch prints both.
-std::string line(uint32_t at, const OrderEvent& e) {
-  std::ostringstream s;
-  s << std::hex << "at " << at << " fate " << static_cast<int>(e.fate) << " source "
-    << static_cast<int>(e.source) << " rule " << static_cast<int>(e.rule) << " id " << e.id
-    << " user_ref " << e.user_ref << " reason " << static_cast<int>(e.reason) << " lost_by "
-    << static_cast<int>(e.lost_by) << " ts " << e.ts << " epoch " << static_cast<int>(e.cfg_epoch)
-    << " side " << static_cast<int>(e.order.side) << " qty " << e.order.qty << " price "
-    << e.order.price << " locate " << e.order.locate << " tif " << static_cast<int>(e.order.tif)
-    << " stock";
-  for (const uint8_t b : e.order.stock) s << ' ' << static_cast<int>(b);
-  return s.str();
-}
-
-std::string expected(const std::vector<std::string>& w) {
-  const OrderEvent e{.fate = static_cast<OrderFate>(hex(w, 2)),
-                     .source = static_cast<OrderSource>(hex(w, 3)),
-                     .rule = static_cast<uint8_t>(hex(w, 4)),
-                     .id = hex(w, 5),
-                     .user_ref = static_cast<uint32_t>(hex(w, 6)),
-                     .reason = static_cast<RiskReason>(hex(w, 7)),
-                     .lost_by = static_cast<LostBy>(hex(w, 8)),
-                     .ts = hex(w, 9),
-                     .cfg_epoch = static_cast<uint8_t>(hex(w, 10)),
-                     .order = order_at(w, 11)};
-  return line(static_cast<uint32_t>(hex(w, 1)), e);
-}
-
 class Player {
  public:
   explicit Player(const std::string& text)
@@ -104,7 +65,7 @@ class Player {
       if (w[0] == "host") {
         ASSERT_NO_FATAL_FAILURE(host(w));
       } else if (w[0] == "expect_order") {
-        out_.want.push_back(expected(w));
+        out_.want.push_back(vectors::expected_event(w));
       } else if (w[0] == "expect_gateway") {
         out_.gateway = {hex(w, 1), hex(w, 2), hex(w, 3)};
       }
@@ -153,7 +114,7 @@ class Player {
       ASSERT_TRUE(g.has_value()) << to_string(g.error());
       gw_.emplace(std::move(*g));
     } else if (verb == "send") {
-      const auto r = gw().send(order_at(w, 2));
+      const auto r = gw().send(vectors::order_at(w, 2));
       if (w.at(8) == "full") {
         ASSERT_FALSE(r.has_value());
         EXPECT_EQ(r.error().code, Error::Code::kMailboxFull);
@@ -208,7 +169,7 @@ class Player {
   }
 
   void record(uint32_t at, const OrderEvent& e) {
-    out_.got.push_back(line(at, e));
+    out_.got.push_back(vectors::event_line(at, e));
     if (e.fate == OrderFate::kSent) ++out_.counts.at(e.source == OrderSource::kHost ? 0 : 1);
     if (e.fate == OrderFate::kRejected) ++out_.counts.at(2);
     if (e.fate == OrderFate::kLost) ++out_.counts.at(3);

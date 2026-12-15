@@ -4,8 +4,12 @@ with every expected value from the Python models (no second golden in C++).
 Scenario: the configuration (cfg lines: NET, SYMBOL, the ring, FEED with ITCH_CTRL, the order path with limits,
 LOCATE_ALLOW, budget, one rule, the TX template and the next UserRefNum) loaded by the C++ driver (hft::Driver, the
 software contract after reset, audit/20 S6), then a packet whose Add Order fires the rule, a packet with a bad FCS, a duplicate of the first, a packet the
-disarmed rule ignores (one message filtered by SYMBOL), and a host order through the mailbox. Expected: every ring
-entry (ring_idx and both ctrl bytes stamped), every TX frame, and the snapshot counters.
+disarmed rule ignores (one message filtered by SYMBOL), and two host orders through hft::OrderGateway (audit/22 S7):
+one risk_check rejects (LOCATE), then one it sends. The reject goes first: host orders are decided in send order and
+the packer's queue is FIFO, so its entry precedes the second order's ORDER_SENT whatever TX does (the other way round
+the ring order would depend on the TX timing, B2). Every decision is the risk model's (model/risk.py), every
+UserRefNum and frame the TX model's. Expected: every ring entry (ring_idx and both ctrl bytes stamped), every TX
+frame, every event of the gateway (it takes every entry, from the load on), and the snapshot counters.
 
 Timestamps (sof_ts, tx_ts, reject_ts) depend on the cycle and the models do not predict them: they are 0 in the
 expected entry and listed as masked fields on its line. The C++ test checks that each masked field is non-decreasing
@@ -17,7 +21,14 @@ Format: one command per line, fields separated by spaces, numbers in hex without
                                  bytes (0x81: a first-pass entry to a reader), so the load must zero it
   cfg ...                        the configuration (common/cfg_vectors.py), read whole before the run
   load <epoch>                   hft::Driver loads it; its cfg_epoch must be <epoch> after
-  csr_w <addr> <data>            AXI-Lite write, BRESP must be OKAY
+  host open <prefix>             hft::OrderGateway with this ClOrdID prefix (ASCII in hex); every ring entry read
+                                 from then on goes through its on_entry()
+  host send <side> <qty> <price> <locate> <stock> <tif> <id>
+                                 send(), which must return OrderId <id>
+  expect_order <at> ...          an event of the gateway, in order (order_vectors.py's format); its ts is the
+                                 entry's masked timestamp, checked there, so it is 0 here and not compared
+  expect_gateway <budget_spent> <max_user_ref> <pending>
+                                 at the end, with the counter identities of audit/22 B10 against the last snapshot
   csr_r <addr> <data> <mask>     AXI-Lite read, OKAY and (rdata & mask) == data
   poll <addr> <data> <mask>      csr_r repeated until it matches (a bounded number of reads)
   tx_ready <percent>             probability of m_axis_tx_tready per net cycle
@@ -41,13 +52,15 @@ from model.desc_gen import FIELDS, Kind
 from model.itch import Bitmap, Event, ItchClass, Outcome, encode
 from model.mold import FeedState, MoldStatus
 from model.net import RxReason, ip_int
-from model.order import OrderReq, Source, TxConfig, frame, ouch_of, template
+from model.order import OrderReq, Source, TxConfig, TxPort, template
 from model.ring import RingOrder, RingPacket, expect_entries, stamp
+from model.risk import Limits, Reason, Risk
 from model.strategy import PriceMode, PriceOp, QtyMode, Rule, make_order
 
 from common.cfg_vectors import OrderPath, cfg_lines
-from common.csr_env import MBOX_SEND, LimCfg, MboxOrder, NetCfg, RuleCfg, TxCfg
+from common.csr_env import REASONS, LimCfg, MboxOrder, NetCfg, RuleCfg, TxCfg
 from common.feed_chain import EPOCH, FEED, FEED_IP, FEED_PORT, LOCAL_MAC, add_order, chain_rx, feed_frame
+from common.order_vectors import PREFIX, REJECTED, SENT, clordid
 
 LOC, OTHER = 5, 70  # the subscribed locate (the rule's), one that is not
 RING_IOVA = 0x0000_0001_0000_0000  # not 0, 4 KiB aligned (above 4 GiB: RING_BASE_HI is used)
@@ -63,9 +76,22 @@ MODEL_RULE = Rule(True, RULE.msg_mask, LOC, RULE.side_match, PriceOp(RULE.price_
 TXC = TxCfg(template(), ord("Y"), ord("P"), ord("N"), ord("N"))
 TX_MODEL = TxConfig(TXC.template, TXC.display, TXC.capacity, TXC.ise, TXC.cross_type)
 USERREF = 1
+# The host orders, OrderId 0 and 1 (the ClOrdID is the gateway's): the first's locate is not in LOCATE_ALLOW.
+REJECTED_ORDER = MboxOrder(side=ord("B"), qty=100, price=2_000_000, locate=OTHER, stock=b"MSFT    ", tif=ord("0"),
+                           clordid=clordid(0))  # fmt: skip
 MBOX = MboxOrder(side=ord("S"), qty=250, price=1_234_500, locate=LOC, stock=b"AAPL    ", tif=ord("3"),
-                 clordid=b"HOSTORDER00001")  # fmt: skip
+                 clordid=clordid(1))  # fmt: skip
 TS_FIELDS = ("sof_ts", "tx_ts", "reject_ts")
+
+
+def core_risk() -> Risk:
+    """risk_check after the load: the limits committed, the budget, LOCATE_ALLOW, tx_en, then kill released."""
+    r = Risk()
+    r.commit(Limits(LIMITS.max_qty, LIMITS.max_notional, LIMITS.refill, LIMITS.period, LIMITS.burst), 0)
+    r.budget_add(BUDGET)
+    r.allow.set(LOC)
+    r.kill, r.tx_en = False, True
+    return r
 
 
 @dataclass
@@ -74,9 +100,11 @@ class Vectors:
     bitmap: Bitmap = field(default_factory=Bitmap)
     items: list[RingPacket | RingOrder] = field(default_factory=list)  # ring entries in order
     frames: list[bytes] = field(default_factory=list)  # TX frames in order
-    user_ref: int = USERREF
+    risk: Risk = field(default_factory=core_risk)
+    tx: TxPort = field(default_factory=lambda: TxPort(TX_MODEL, USERREF))
     state: FeedState = field(default_factory=FeedState)  # moldudp64_rx's feed state in the model
     count: Counter[str] = field(default_factory=Counter)  # snapshot counters, from the models
+    next_id: int = 0  # the gateway's next OrderId
 
     def rx(self, seq: int, msgs: list[bytes], bad_fcs: bool = False) -> list[tuple[int, Event]]:
         """One feed frame through the chain models (net, mold, ITCH): counters, and for an accepted packet its ring
@@ -88,21 +116,31 @@ class Vectors:
             self.items.append(pkt)
         return out
 
-    def w(self, a: int, d: int) -> None:
-        self.lines.append(f"csr_w {a:x} {d & 0xFFFF_FFFF:x}")
-
     def r(self, a: int, d: int, mask: int = 0xFFFF_FFFF) -> None:
         self.lines.append(f"csr_r {a:x} {d:x} {mask:x}")
 
-    def ws(self, writes: list[tuple[int, int]]) -> None:
-        for a, d in writes:
-            self.w(a, d)
+    def decide(self, req: OrderReq) -> Reason:
+        """risk_check's decision; an accepted order leaves at once (the TX queue holds no other)."""
+        reason = self.risk.decide(req, 0, self.tx)
+        if reason == Reason.NONE:
+            sent = self.tx.send()
+            assert sent is not None and sent.req is req
+            self.items.append(RingOrder(req, user_ref=sent.user_ref))
+            self.count[f"RISK.ORDERS_SENT_{'HOST' if req.source == Source.HOST else 'HW'}"] += 1
+            self.frames.append(sent.frame)
+        else:
+            self.items.append(RingOrder(req, reason=reason))
+            self.count[f"RISK.RISK_REJECT_{reason.name}"] += 1
+        return reason
 
-    def order_sent(self, req: OrderReq) -> None:
-        self.items.append(RingOrder(req, user_ref=self.user_ref))
-        self.count[f"RISK.ORDERS_SENT_{'HOST' if req.source == Source.HOST else 'HW'}"] += 1
-        self.frames.append(frame(TX_MODEL, ouch_of(req, self.user_ref, TX_MODEL)))
-        self.user_ref += 1
+    def host_send(self, m: MboxOrder) -> Reason:
+        """send() through the gateway: OrderId next_id, its ClOrdID the gateway's."""
+        assert m.clordid == clordid(self.next_id)
+        self.lines.append(f"host send {m.side:x} {m.qty:x} {m.price:x} {m.locate:x} {m.stock.hex()} {m.tif:x} "
+                          f"{self.next_id:x}")  # fmt: skip
+        self.next_id += 1
+        return self.decide(OrderReq(Source.HOST, m.side, m.qty, m.price, m.locate, m.stock, m.tif,
+                                    clordid=m.clordid, epoch=EPOCH))  # fmt: skip
 
 
 def masks(entry: bytes, req: OrderReq | None) -> list[str]:
@@ -127,6 +165,7 @@ def scenario() -> Vectors:
     order = OrderPath(LIMITS, TXC, USERREF, BUDGET, frozenset({LOC}), {0: RULE})
     v.lines += cfg_lines(NET, {LOC}, RING_LOG2, FEED, order)
     v.lines.append(f"load {EPOCH:x}")
+    v.lines.append(f"host open {PREFIX.hex()}")
     v.lines.append("snapshot")
 
     # A: an admin message (raw entry) and an Add Order of LOC that fires the rule.
@@ -135,7 +174,8 @@ def scenario() -> Vectors:
     v.lines.append("idle 600")
     assert [ev.cls for _, ev in out_a] == [ItchClass.ADMIN, ItchClass.ORDER]
     seq_trigger, ev = out_a[1]
-    v.order_sent(make_order(0, MODEL_RULE, ev, seq_trigger, 0, EPOCH))  # one-shot: the rule is disarmed now
+    hw = v.decide(make_order(0, MODEL_RULE, ev, seq_trigger, 0, EPOCH))  # one-shot: the rule is disarmed now
+    assert hw == Reason.NONE
     # B: a bad FCS (MOLD_ABORT, nothing in the ring); C: A again (DUP, nothing in the ring).
     assert not v.rx(102, [add_order(LOC, 2)], bad_fcs=True)
     v.lines.append("idle 300")
@@ -144,11 +184,9 @@ def scenario() -> Vectors:
     # D: an Add Order of LOC (the disarmed rule ignores it) and one of OTHER (filtered by SYMBOL).
     assert len(v.rx(102, [add_order(LOC, 3), add_order(OTHER, 4, "MSFT")])) == 1
     v.lines.append("idle 600")
-    # A host order through the mailbox.
-    v.ws(MBOX.writes())
-    v.w(MBOX_SEND, 1)
-    v.order_sent(OrderReq(Source.HOST, MBOX.side, MBOX.qty, MBOX.price, MBOX.locate, MBOX.stock, MBOX.tif,
-                          clordid=MBOX.clordid, epoch=EPOCH))  # fmt: skip
+    # Two host orders through the gateway: the reject first (see the top).
+    assert v.host_send(REJECTED_ORDER) == Reason.LOCATE
+    assert v.host_send(MBOX) == Reason.NONE
 
     exp = expect_entries(v.items)
     assert not (exp.drop_pkts or exp.drop_orders)
@@ -159,19 +197,40 @@ def scenario() -> Vectors:
         v.lines.append(" ".join([f"expect_ring {stamp(entry, idx, RING_LOG2).hex()}", *masks(entry, req)]))
     for f in v.frames:
         v.lines.append(f"expect_tx {f.hex()}")
+    v.lines += order_events(v.items)
+    sent = [i for i in v.items if isinstance(i, RingOrder) and i.reason == Reason.NONE]
+    # What the orders spent is what risk_check took from the budget (no KILL or TX_OFF reject here, B17).
+    v.lines.append(f"expect_gateway {BUDGET - v.risk.budget:x} {max(i.user_ref for i in sent):x} 0")
     # Counters of the last snapshot, from the models; every one this scenario can move, 0s included.
     v.count["RING.RING_COMMIT_ENTRIES"] = len(exp.entries)
     names = ["STATS.RX_PKTS", *(f"STATS.DROP_{r.name}" for r in list(RxReason)[1:]),
              *(f"FEED.MOLD_{s.name}" for s in MoldStatus), *(f"ITCH.ITCH_{o.name}" for o in Outcome),
-             "RISK.ORDERS_SENT_HW", "RISK.ORDERS_SENT_HOST", "RING.RING_COMMIT_ENTRIES"]  # fmt: skip
+             "RISK.ORDERS_SENT_HW", "RISK.ORDERS_SENT_HOST", *(f"RISK.RISK_REJECT_{r}" for r in REASONS),
+             "RING.RING_COMMIT_ENTRIES"]  # fmt: skip
     for name in names:
         v.r(addr(f"{name}.LO"), v.count[name])
         v.r(addr(f"{name}.HI"), 0)
-    v.r(addr("RISK.BUDGET"), BUDGET - 2)
+    v.r(addr("RISK.BUDGET"), v.risk.budget)
     v.r(addr("RING.PROD_IDX"), len(exp.entries))
     v.r(addr("RING.RING_DONE_IDX"), len(exp.entries))
     v.lines.append("end")
     return v
+
+
+def order_events(items: list[RingPacket | RingOrder]) -> list[str]:
+    """The gateway's event of each order entry, at its ring index (no Lost here: nothing is dropped). A hardware
+    order has no OrderId; a host order's is in its ClOrdID."""
+    out, at = [], 0
+    for item in items:
+        if isinstance(item, RingOrder):
+            req = item.req
+            oid = int(req.clordid[len(PREFIX) : len(PREFIX) + 10].decode(), 36) if req.source == Source.HOST else 0
+            fate = SENT if item.reason == Reason.NONE else REJECTED
+            out.append(f"expect_order {at:x} {fate:x} {int(req.source):x} {req.rule:x} {oid:x} {item.user_ref:x} "
+                       f"{int(item.reason):x} 0 0 {req.epoch:x} {req.side:x} {req.qty:x} {req.price:x} "
+                       f"{req.locate:x} {req.stock.hex()} {req.tif:x}")  # fmt: skip
+        at += _n_entries(item)
+    return out
 
 
 def _n_entries(item: RingPacket | RingOrder) -> int:

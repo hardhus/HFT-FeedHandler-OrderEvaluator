@@ -7,6 +7,10 @@
 // CONS_IDX writes. At the end the consumer's count must equal RING_WRITTEN, the last snapshot's
 // RING_COMMIT_ENTRIES and, in CONS_IDX, the last index it reported.
 //
+// The host orders go through hft::OrderGateway (audit/22 S7), which takes every entry read; its
+// events must be the file's (their ts, the entry's masked timestamp, is checked there and zeroed
+// here), and at the end their counts must match the last snapshot's (audit/22 B10).
+//
 // Masked fields (timestamps) are checked for order instead: each one non-decreasing in ring order
 // and between TS_SNAPSHOT of the first and the last snapshot. Every other byte must be equal. After
 // the drain the test runs on and checks that no further entry or frame appears.
@@ -18,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <format>
 #include <fstream>
 #include <ios>
 #include <map>
@@ -36,6 +41,8 @@
 #include "hft/driver.hpp"
 #include "hft/error.hpp"
 #include "hft/event_ring.hpp"
+#include "hft/order_gateway.hpp"
+#include "order_lines.hpp"
 #include "sim_device.hpp"
 #include "vectors.hpp"
 
@@ -148,6 +155,40 @@ class Runner {
     ++ring_k_;
   }
 
+  void host(const std::vector<std::string>& w) {
+    if (!driver_) fail("a host order before the load");
+    const std::string& verb = w.at(1);
+    if (verb == "open") {
+      if (gw_) fail("a second gateway");
+      const Bytes p = parse_bytes(w.at(2));
+      const std::string prefix(p.begin(), p.end());
+      auto g = hft::OrderGateway::create(*dev_, {.prefix = prefix});
+      if (!g) fail("OrderGateway: " + hft::to_string(g.error()));
+      gw_.emplace(std::move(*g));
+    } else if (verb == "send") {
+      if (!gw_) fail("a send before host open");
+      const auto r = gw_->send(hft::vectors::order_at(w, 2));
+      if (!r) fail("send: " + hft::to_string(r.error()));
+      if (*r != num(w.at(8))) fail("send gave OrderId " + std::to_string(*r));
+    } else {
+      fail("unknown host action " + verb);
+    }
+  }
+
+  // The gateway's lines (host, expect_order, expect_gateway); false for any other command.
+  bool order_line(const std::vector<std::string>& w) {
+    if (w[0] == "host") {
+      host(w);
+    } else if (w[0] == "expect_order") {
+      want_events_.push_back(hft::vectors::expected_event(w));
+    } else if (w[0] == "expect_gateway") {
+      gateway_want_ = {num(w.at(1)), num(w.at(2)), num(w.at(3))};
+    } else {
+      return false;
+    }
+    return true;
+  }
+
   void expect_tx(const Bytes& want) {
     const auto& frames = dev_->tx_frames();
     if (tx_k_ >= frames.size()) fail("expect_tx " + std::to_string(tx_k_) + ": not sent");
@@ -164,6 +205,7 @@ class Runner {
     if (tx_k_ != dev_->tx_frames().size()) fail("frames sent and not expected");
     if (ts_.size() < 2) fail("the timestamp check needs two snapshots");
     check_counts();
+    check_gateway();
     const uint64_t lo = ts_.front();
     const uint64_t hi = ts_.back();
     for (const auto& [name, values] : masked_) {
@@ -193,6 +235,18 @@ class Runner {
     const hft::Result<bool> r = ring_->poll(e);
     if (!r) fail("EventRing: " + hft::to_string(r.error()));
     if (!*r) return false;
+    if (gw_) {
+      const auto events = gw_->on_entry(e);
+      if (!events) fail("on_entry: " + hft::to_string(events.error()));
+      for (hft::OrderEvent ev : *events) {
+        ev.ts = 0;  // the entry's masked timestamp
+        got_events_.push_back(hft::vectors::event_line(e.ring_idx(), ev));
+        if (ev.fate == hft::OrderFate::kSent)
+          ++counts_.at(ev.source == hft::OrderSource::kHost ? 0 : 1);
+        if (ev.fate == hft::OrderFate::kRejected) ++counts_.at(2);
+        if (ev.fate == hft::OrderFate::kLost) ++counts_.at(3);
+      }
+    }
     Bytes b(e.bytes().size());
     std::ranges::transform(e.bytes(), b.begin(),
                            [](std::byte x) { return std::to_integer<uint8_t>(x); });
@@ -225,9 +279,43 @@ class Runner {
            " entries without a drop");
   }
 
+  // The gateway's events against the file's, its own counts, and B10 against the last snapshot
+  // (taken at a quiet moment: after the drain).
+  void check_gateway() {
+    if (!gw_) fail("no host open line");
+    if (!gateway_want_) fail("no expect_gateway line");
+    for (std::size_t i = 0; i < std::max(got_events_.size(), want_events_.size()); ++i) {
+      const std::string got = i < got_events_.size() ? got_events_[i] : "(none)";
+      const std::string want = i < want_events_.size() ? want_events_[i] : "(none)";
+      if (got != want) fail(std::format("order event {}\n got  {}\n want {}", i, got, want));
+    }
+    const auto& g = *gateway_want_;
+    if (gw_->budget_spent() != g[0] || gw_->max_user_ref() != g[1] || gw_->pending() != g[2]) {
+      fail(std::format("gateway: budget_spent {} max_user_ref {} pending {}", gw_->budget_spent(),
+                       gw_->max_user_ref(), gw_->pending()));
+    }
+    const hft::Snapshot::Risk& r = last_.risk;
+    const uint64_t rejects = r.reject_kill + r.reject_tx_off + r.reject_invalid + r.reject_locate +
+                             r.reject_qty + r.reject_notional + r.reject_budget + r.reject_rate +
+                             r.reject_tx_busy + r.reject_ring_full;
+    if (counts_[0] != r.orders_sent_host || counts_[1] != r.orders_sent_hw ||
+        counts_[2] + last_.ring.drop_orders != rejects || counts_[3] != last_.ring.drop_orders ||
+        last_.ring.order_queued != 0) {
+      fail(std::format(
+          "B10: the gateway's Sent (host, hardware), Rejected, Lost {} {} {} {}; the snapshot's "
+          "ORDERS_SENT_HOST, ORDERS_SENT_HW, rejects, RING_DROP_ORDERS {} {} {} {}, queued {}",
+          counts_[0], counts_[1], counts_[2], counts_[3], r.orders_sent_host, r.orders_sent_hw,
+          rejects, last_.ring.drop_orders, last_.ring.order_queued));
+    }
+  }
+
   hft::SimDevice* dev_;  // not owned
   std::optional<hft::Driver> driver_;
   std::optional<hft::EventRing> ring_;
+  std::optional<hft::OrderGateway> gw_;
+  std::vector<std::string> got_events_, want_events_;
+  std::optional<std::array<uint64_t, 3>> gateway_want_;  // budget_spent, max_user_ref, pending
+  std::array<uint64_t, 4> counts_{};                     // Sent host, Sent hardware, Rejected, Lost
   hft::Snapshot last_;
   std::vector<Bytes> got_;
   std::size_t ring_k_ = 0, tx_k_ = 0;
@@ -239,6 +327,45 @@ std::vector<hft::vectors::Line> read_file(const char* path) {
   std::ifstream in(path);
   if (!in) throw Failure(std::string("cannot open ") + path);
   return hft::vectors::read_lines(in);
+}
+
+// One line of the file; true at its end line.
+bool step(Runner& r, hft::SimDevice& dev, const hft::Config& config,
+          const std::vector<std::string>& w) {
+  const std::string& c = w[0];
+  if (r.order_line(w) || c == "cfg") return false;  // cfg: read whole before the run
+  if (c == "csr_r") {
+    r.csr_r(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))),
+            static_cast<uint32_t>(num(w.at(3))));
+  } else if (c == "poll") {
+    r.poll(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))),
+           static_cast<uint32_t>(num(w.at(3))));
+  } else if (c == "load") {
+    r.load(config, num(w.at(1)));
+  } else if (c == "tx_ready") {
+    dev.set_tx_ready_percent(static_cast<int>(num(w.at(1))));
+  } else if (c == "rx") {
+    const Bytes f = parse_bytes(w.at(1));
+    dev.rx_frame(f, w.size() > 2 && w[2] == "bad_fcs");
+  } else if (c == "idle") {
+    dev.run_net_cycles(num(w.at(1)));
+  } else if (c == "snapshot") {
+    r.snapshot();
+  } else if (c == "drain") {
+    r.drain(num(w.at(1)), num(w.at(2)));
+  } else if (c == "expect_ring") {
+    std::vector<Mask> masks;
+    for (std::size_t k = 2; k < w.size(); ++k) masks.push_back(parse_mask(w[k]));
+    r.expect_ring(parse_bytes(w.at(1)), masks);
+  } else if (c == "expect_tx") {
+    r.expect_tx(parse_bytes(w.at(1)));
+  } else if (c == "end") {
+    r.end();
+    return true;
+  } else {
+    throw Failure("unknown command " + c);
+  }
+  return false;
 }
 
 int run(const char* path, uint32_t seed) {
@@ -255,48 +382,12 @@ int run(const char* path, uint32_t seed) {
   const hft::Config config = hft::vectors::read_config(lines);
   Runner r(dev);
   bool ended = false;
-  for (std::size_t i = 1; i < lines.size(); ++i) {
-    const auto& w = lines[i].words;
-    const std::string& c = w[0];
+  for (std::size_t i = 1; i < lines.size() && !ended; ++i) {
     try {
-      if (c == "csr_w") {
-        dev.csr_write32(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))));
-      } else if (c == "csr_r") {
-        r.csr_r(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))),
-                static_cast<uint32_t>(num(w.at(3))));
-      } else if (c == "poll") {
-        r.poll(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))),
-               static_cast<uint32_t>(num(w.at(3))));
-      } else if (c == "cfg") {
-        // read whole before the run
-      } else if (c == "load") {
-        r.load(config, num(w.at(1)));
-      } else if (c == "tx_ready") {
-        dev.set_tx_ready_percent(static_cast<int>(num(w.at(1))));
-      } else if (c == "rx") {
-        const Bytes f = parse_bytes(w.at(1));
-        dev.rx_frame(f, w.size() > 2 && w[2] == "bad_fcs");
-      } else if (c == "idle") {
-        dev.run_net_cycles(num(w.at(1)));
-      } else if (c == "snapshot") {
-        r.snapshot();
-      } else if (c == "drain") {
-        r.drain(num(w.at(1)), num(w.at(2)));
-      } else if (c == "expect_ring") {
-        std::vector<Mask> masks;
-        for (std::size_t k = 2; k < w.size(); ++k) masks.push_back(parse_mask(w[k]));
-        r.expect_ring(parse_bytes(w.at(1)), masks);
-      } else if (c == "expect_tx") {
-        r.expect_tx(parse_bytes(w.at(1)));
-      } else if (c == "end") {
-        r.end();
-        ended = true;
-        break;
-      } else {
-        throw Failure("unknown command " + c);
-      }
+      ended = step(r, dev, config, lines[i].words);
     } catch (const std::exception& e) {
-      std::println(stderr, "{}: line {} ({}): {}", path, lines[i].number, c, e.what());
+      std::println(stderr, "{}: line {} ({}): {}", path, lines[i].number, lines[i].words[0],
+                   e.what());
       return 1;
     }
   }
