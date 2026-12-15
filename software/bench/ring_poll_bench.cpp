@@ -11,35 +11,19 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <exception>
 #include <span>
 #include <utility>
 
+#include "bench_device.hpp"
+#include "benchmarks.hpp"
 #include "gen/event_desc.h"
-#include "hft/device.hpp"
 #include "hft/error.hpp"
 #include "hft/event_ring.hpp"
 #include "hft/ring_region.hpp"
 
 namespace {
 
-// The ring in a RingRegion (4 KiB aligned, as on a board); CSR writes only counted. No GoogleMock:
-// the numbers are the library's, not the mock's. poll() reaches it through a Device* from
-// another translation unit, so the CONS_IDX write stays a virtual call, as in the application.
-class BenchDevice final : public hft::Device {
- public:
-  explicit BenchDevice(hft::RingRegion region) : region_(std::move(region)) {}
-  void csr_write32(uint32_t /*addr*/, uint32_t /*value*/) override { ++writes_; }
-  uint32_t csr_read32(uint32_t /*addr*/) override { return 0; }
-  std::span<std::byte> event_ring_memory() override { return region_.bytes(); }
-  [[nodiscard]] uint64_t ring_iova() const override { return 0; }
-  [[nodiscard]] uint64_t writes() const { return writes_; }
-
- private:
-  hft::RingRegion region_;
-  uint64_t writes_ = 0;
-};
+using hft::bench::BenchDevice;
 
 // Every slot holds the first pass's entry: entry k = slot k, ring_idx k, both ctrl bytes
 // version | phase 1.
@@ -119,26 +103,9 @@ void BM_PollEmpty(benchmark::State& state) {
 
 }  // namespace
 
-// The benchmarks are registered here, not by BENCHMARK() at static initialization, where an
-// exception (an allocation) could not be caught. main's signature is fixed: argv cannot be
-// declared const.
-int main(int argc, char** argv) {  // NOLINT(misc-const-correctness)
-  try {
-    benchmark::RegisterBenchmark("BM_PollReady", BM_PollReady)
-        ->ArgsProduct({{6, 12, 16}, {0, 1}})
-        ->ArgNames({"log2", "update_every"});
-    benchmark::RegisterBenchmark("BM_PollEmpty", BM_PollEmpty)->Arg(12)->ArgName("log2");
-    benchmark::Initialize(&argc, argv);
-    if (benchmark::ReportUnrecognizedArguments(argc, argv)) return 1;
-    benchmark::RunSpecifiedBenchmarks();
-    benchmark::Shutdown();
-    return 0;
-  } catch (const std::exception& e) {
-    std::fputs("hft_bench: ", stderr);
-    std::fputs(e.what(), stderr);
-    std::fputs("\n", stderr);
-  } catch (...) {
-    std::fputs("hft_bench: unknown exception\n", stderr);
-  }
-  return 1;
+void hft::bench::register_ring_poll() {
+  benchmark::RegisterBenchmark("BM_PollReady", BM_PollReady)
+      ->ArgsProduct({{6, 12, 16}, {0, 1}})
+      ->ArgNames({"log2", "update_every"});
+  benchmark::RegisterBenchmark("BM_PollEmpty", BM_PollEmpty)->Arg(12)->ArgName("log2");
 }
