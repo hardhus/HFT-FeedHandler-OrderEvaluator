@@ -38,7 +38,7 @@ for the RTL rules.
 | `firmware/constraints/` | Netlist-driven CDC constraints (`cdc.tcl`) |
 | `firmware/lint/` | Verilator waivers and Verible format flags |
 | `scripts/` | Bootstrap, setup and doctor scripts; `gen_csr.sh` (PeakRDL) |
-| `software/` | C++ host side ([`software/README.md`](software/README.md)): the host library `libhft` (`lib/`, `include/hft/`: the `hft::Device` interface, typed CSR access, the driver, the event ring consumer), generated headers (`include/gen/`: CSR map, ring descriptors), the test devices (`devices/`: `ReplayDevice`, the Verilator `SimDevice`, `MockDevice`, their shared vector reader), the GoogleTest suites (`tests/`) and the benchmarks (`bench/`) |
+| `software/` | C++ host side ([`software/README.md`](software/README.md)): the host library `libhft` (`lib/`, `include/hft/`: the `hft::Device` interface, typed CSR access, the driver, the event ring consumer, the order gateway), generated headers (`include/gen/`: CSR map, ring descriptors), the test devices (`devices/`: `ReplayDevice`, the Verilator `SimDevice`, `MockDevice`, their shared vector reader), the GoogleTest suites (`tests/`) and the benchmarks (`bench/`) |
 
 ## Stack
 
@@ -232,6 +232,26 @@ F9 closes the RTL round; the C++ host side comes next.
   - 33 mutants in the phase's gate, each caught by a named test; C1's gate (28) and C0's lint gate (7) pass again.
   - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (1010 tests, 2 long ones,
     `just cpp-san` and `just cosim` with 163 and 162 C++ tests).
+- **C3, order path:** `hft::OrderGateway` and the driver's order path commands in `libhft`
+  ([`software/`](software/README.md#the-host-library)).
+  - Host orders through the mailbox, field by field, with ClOrdIDs the gateway makes and `MBOX_SPACE` read only
+    when needed (a full mailbox is refused, never written). Every order's fate comes from the ring: Sent, Rejected
+    (a decision's reject or a cancel), Lost (a reject whose entry was lost, found by a later send or by `reconcile`,
+    which settles the rest at the price of the kill switch), and Unresolved after a reset.
+  - The driver's commands (kill, `tx_en`, limits, budget, rules, `LOCATE_ALLOW`, the TX template, the next
+    UserRefNum) change the core and the kept configuration together. After a reset the path stays closed: the next
+    UserRefNum is computed from the largest one the ring showed plus the most a reset can erase (278, each term
+    checked against the RTL), and until a load takes it the kill switch cannot be released.
+  - Tested on `MockDevice`, on a replay scenario from the Python risk, order and ring models (every reject reason,
+    cancels, fates out of send order, lost rejects, reconcile, a full mailbox), and in the co-simulation, where two
+    host orders go through `HFT_Core` and the gateway's events and counts must match the core's counters. Which
+    entry reports a lost reject is checked against the models' reading of the contract only (replay).
+  - `just bench` also measures `send()` (12 register writes to a counting device) and `on_entry()`: about 50 to 70
+    ns per order each on the Pi 5 and WSL, about 8 to 10 ns for an entry that is not an order.
+  - 40 mutants in the phase's gate, each caught by a named test; C2's (33), C1's (28) and C0's lint gate (7) pass
+    again.
+  - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (1023 tests, 2 long ones,
+    `just cpp-san` and `just cosim` with 203 and 202 C++ tests).
 
 ## Latency
 

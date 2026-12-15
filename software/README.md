@@ -1,9 +1,10 @@
 # Host side (C++)
 
 The C++ software that runs the FPGA from the host. Today it holds the host library `libhft` (typed register access,
-the driver: the load after reset, the snapshot and the counters, and the event ring's consumer), the device
-interface it runs on, three test devices, the vector files they play, the tests and the first benchmarks. The order
-path's runtime and the strategies come in later phases (audit/18, C3 onwards).
+the driver: the load after reset, the order path's commands, the snapshot and the counters; the event ring's
+consumer; the order gateway: host orders through the mailbox and every order's fate from the ring), the device
+interface it runs on, three test devices, the vector files they play, the tests and the benchmarks. The ITCH events,
+the order book and the strategies come in later phases (audit/18, C4 onwards).
 
 C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Google Benchmark are pinned in
 [`deps.env`](deps.env) and built from the source trees `just setup` unpacks into `.tools/googletest` and
@@ -16,7 +17,8 @@ C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Goo
 | `include/hft/device.hpp` | `hft::Device`: the FPGA as the host sees it (32-bit CSR access, the event ring memory and its bus address, a poll hook). The simulator, the test devices and a board implement it |
 | `include/hft/csr.hpp`, `lib/csr.cpp` | `hft::csr`: typed register access (see below) |
 | `include/hft/config.hpp`, `lib/config.cpp` | `hft::Config`: what the driver loads (NET, SYMBOL, the ring, FEED, the optional order path) and `validate` |
-| `include/hft/driver.hpp`, `lib/driver.cpp` | `hft::Driver`: the load after reset, `cfg_epoch`, the snapshot and the live counters |
+| `include/hft/driver.hpp`, `lib/driver.cpp` | `hft::Driver`: the load after reset, `cfg_epoch`, the order path's commands, the snapshot and the live counters |
+| `include/hft/order_gateway.hpp`, `lib/order_gateway.cpp` | `hft::OrderGateway`: host orders through the mailbox, their ClOrdIDs, every order's fate from the ring, `reconcile` and the step after a reset |
 | `include/hft/counters.hpp` | `hft::Snapshot` and `hft::LiveCounts` |
 | `include/hft/event_ring.hpp`, `lib/event_ring.cpp` | `hft::EventRing`: the event ring's busy-poll consumer, `hft::Entry` and the run's counts |
 | `include/hft/ring_region.hpp`, `lib/ring_region.cpp` | `hft::RingRegion`: page-aligned, zeroed, prefaulted memory for the ring |
@@ -24,23 +26,23 @@ C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Goo
 | `include/hft/features.hpp` | Every C++23 feature the code uses, checked by its feature-test macro: a compiler or library without one stops with the feature's name. A new feature is added here before its first use |
 | `include/gen/` | Generated, never edited: the CSR map (`hft_csr.h`, from `firmware/rdl/`) and the ring entry layout (`event_desc.h`); `just gen` writes them, `just gen-check` checks them |
 | `lib/` | `libhft` (`hft`): the host library, without exceptions (a test compiles each file with `-fno-exceptions`) |
-| `devices/vectors/` | The vector file reader the test devices share, and `read_config` for the `cfg` lines (`hft_vectors`) |
+| `devices/vectors/` | The vector file reader the test devices share, `read_config` for the `cfg` lines and the order gateway's lines (`order_lines`) (`hft_vectors`) |
 | `devices/mock/` | `hft::MockDevice`: `hft::Device` in GoogleMock, for the driver's error paths (`hft_mock`) |
 | `devices/replay/` | `hft::ReplayDevice`: a scenario played into the ring, no simulator (`hft_replay`) |
 | `devices/sim/` | `hft::SimDevice`: `HFT_Core` under Verilator (`hft_sim`; only with `HFT_COSIM=ON`) |
-| `tests/unit/` | GoogleTest unit tests: the reader, ReplayDevice, the CSR layer, the configuration and the driver (on MockDevice) |
-| `tests/replay/` | Tests on the scenarios `replay_vectors.py`, `driver_vectors.py` and `ring_vectors.py` write, played by ReplayDevice |
+| `tests/unit/` | GoogleTest unit tests: the reader, ReplayDevice, the CSR layer, the configuration, the driver (on MockDevice), the ring consumer and the order gateway |
+| `tests/replay/` | Tests on the scenarios `replay_vectors.py`, `driver_vectors.py`, `ring_vectors.py` and `order_vectors.py` write, played by ReplayDevice |
 | `tests/features/` | `features.hpp` compiled with each feature taken away, one below the version the code needs and at exactly it |
 | `tests/san/` | The sanitizer build's own test: ASan, UBSan and libstdc++'s assertions each stop their kind of bug |
 | `tests/cosim/` | The co-simulation smoke test on `SimDevice` (only with `HFT_COSIM=ON`) |
-| `bench/` | Google Benchmark: `EventRing::poll()` (`just bench`) |
+| `bench/` | Google Benchmark: `EventRing::poll()`, `OrderGateway::send()` and `on_entry()` (`just bench`) |
 
 Every source file belongs to a CMake target; the selftest `test_every_cpp_file_is_built` checks it, so a file is
 neither left unbuilt nor unlinted.
 
 ## The host library
 
-Four layers, each on the one below:
+Five layers, each on the one below:
 
 - **`hft::Device`**: 32-bit CSR reads and writes, the ring memory, a poll hook. Nothing above it knows which device
   it runs on.
@@ -57,6 +59,12 @@ Four layers, each on the one below:
   `snapshot()` runs the STATS protocol and returns every register of one snapshot; after a timeout it waits for
   the late request before the next one, so two are never in flight. `live_counts()` reads the three live counters.
   `loads()` counts the loads that completed.
+  The order path's commands (each fails with `kNoOrderPath` without an order path) change the core and the
+  driver's kept `Config` together, so the next load writes what they changed: `set_kill`, `set_tx_en`,
+  `commit_limits`, `add_budget` (the kept total saturates as the core's budget does), `commit_rule` (a rule the
+  core refuses empties its slot), `arm_rules`/`disarm_rules` (arming is not kept), `set_locate_allowed` (the one
+  `LOCATE_ALLOW` word), `commit_tx` (only while the path is closed, else `kPathOpen`) and `set_userref_next` (the
+  core takes it only with kill on and no order queued). Kill and `tx_en` are kept as levels the next load leaves.
 - **`hft::EventRing`**: the consumer of the event ring the driver enabled (core README "Ring protocol" and "Host
   rules"). `poll()` waits for entry k in slot k mod N until both 64-byte lines show the pass's phase (two acquire
   loads of the ctrl bytes), copies its 128 bytes and checks them: equal ctrl bytes, version 1, `ring_idx` = the low
@@ -67,6 +75,55 @@ Four layers, each on the one below:
   `cfg_epoch` is passed on unchecked, because ring order does not keep it monotonic. The hot path allocates nothing,
   throws nothing and makes no virtual call but the `CONS_IDX` write; the polling loop calls `Device::poll_hook()`,
   not `poll()`.
+- **`hft::OrderGateway`**: the host's orders (core README "Order path"). `send()` writes one order field by field,
+  then `MBOX_SEND` (12 writes, posted), and returns its OrderId: the count of orders sent before it. Its ClOrdID is
+  a 2 to 4 character prefix, the OrderId in 10 base-36 digits, spaces to 14 bytes; the prefix is kept unique per
+  trading day by whoever runs the gateway. `MBOX_SPACE` is read only when the sends it allowed are used up; with
+  none free `send()` returns `kMailboxFull` and writes nothing (a send into a full mailbox would be dropped). A
+  pending order holds a slot (OrderId mod 64) until its fate is known; a send whose slot is held returns
+  `kOrderTableFull`. `on_entry()` takes every ring entry `EventRing` reads, in ring order, and gives the fates it
+  learns: Sent (`ORDER_SENT`, with its UserRefNum), Rejected (`RISK_REJECT`: a decision's reject, or a kill or a
+  `tx_en` fall cancelling an order queued for TX) and Lost; hardware orders' entries give events too (their rule,
+  no OrderId). The hot path allocates nothing and throws nothing; the register accesses are its virtual calls.
+
+**Every order's fate.** A decision's `RISK_REJECT` that found no ring credit is not written; the next committed entry
+of any kind has `overflow_before`. Host orders are decided in send order, and an accepted order's `ORDER_SENT` or
+cancel comes before the `ORDER_SENT` of any host order sent after it. So at host order k's `ORDER_SENT`, every host
+order sent before it and still pending was rejected with its entry lost: Lost (by a later send), then k's Sent. That
+without an `overflow_before` seen since such an order was sent is an error the gateway keeps. The orders no later
+send settles are settled by `reconcile_begin()`/`reconcile_end()`, at the price of the kill switch: kill on (the
+caller releases it, and arms the rules again), `TX_USERREF` read and written back until the core takes it (only
+with no order in risk_check's queue), snapshots until `RING_ORDER_QUEUED` is 0, live counters until `RING_WRITTEN`
+reaches that snapshot's `RING_COMMIT_ENTRIES` with `RING_BRESP_ERR` 0, then `RING_DONE_IDX`: once the consumer has
+read that far, every order sent before `reconcile_begin()` and still pending is Lost. Both rules assume
+`RING_BRESP_ERR` = 0 (a failed write loses an entry of any kind).
+
+**Budget.** `budget_spent()` counts what the orders took from the core's budget: every Sent and every KILL or
+`TX_OFF` reject, because a cancel from the TX queue (the budget already taken) and a decision's reject carry the same
+reason and no flag tells them apart; an Unresolved order counts as spent too. So the count is never below what the
+core spent, at most above it.
+
+**After a reset** (`Driver::reset_seen()`, a slow-path health check): read the ring to its end through `on_entry()`
+(the reset did not erase the host's ring memory, but the next load zeroes it), then `after_reset()`, then
+`Driver::load()`, then `restart()` on the ring. `after_reset()` gives every order still pending as Unresolved (the
+reset erased its entry if it had one: it may have been sent) and forgets the sends `MBOX_SPACE` allowed and a
+reconcile begun. It refuses a ring not read to its end (`kNotCaughtUp`) or in error.
+
+**UserRefNum after a reset.** The exchange ignores an order whose UserRefNum is not above every one the session
+used, and the core's counter starts again at reset. `after_reset()` gives the driver the next safe value: max(the
+largest UserRefNum seen + 1, the kept `userref_next`) + M, in 64 bits; above 2^32 - 1 it is `kUserrefExhausted`, not
+a wrap. M = 278 is the most `ORDER_SENT` entries a reset can erase after the last one seen: order_tx_builder's
+register (1), event_packer's queue (16), the FIFO to the ring writer (2^8), the entry the writer holds (1) and its
+bursts in flight (4); a selftest checks each term against the RTL. A load after the first one is a reload: it leaves
+kill on, arms no rule and adds no budget, and its UserRefNum is stale unless `after_reset()` gave a fresh one;
+while stale, `set_kill(false)` fails with `kUserrefStale`. Only `after_reset()` can give a fresh value (the driver's
+setter for it is private), and only the next load that completes takes it. When the process restarts within the
+day, the first load's `userref_next` is the operator's, as the prefix is.
+
+**Known limit.** The replay test's expected fates come from a Python reading of the gateway's contract (which entry
+reports a Lost order, when `MBOX_SPACE` is read, the cancels): a misreading made on both sides is not seen. The RTL's
+own behaviour there is tested against the models in cocotb, and the co-simulation checks the gateway on the real
+core's entries for a reject and an accepted order only (audit/22 "S7 sonucu").
 
 **After every `Driver::load()`, call `restart()` on each `EventRing`.** A load zeroes the ring and enables it again
 at entry 0; a consumer that keeps its old index waits on zeroed slots forever, without an error. `restart()` starts
@@ -116,9 +173,15 @@ written into a text file the C++ test plays and compares.
   it at eight paces and `update_every` values and compares every entry byte for byte.
 - `firmware/tb/common/driver_vectors.py` writes the driver's scenarios (`driver/*.vec`): a configuration and the
   whole register sequence of its load, the device's answers from the models; and one that reads the counters.
+- `firmware/tb/common/order_vectors.py` writes the order gateway's scenario (`order.vec`): the host loads the core,
+  sends orders through `OrderGateway`, moves kill, `tx_en` and the budget through the driver and reads a 16-entry
+  ring that wraps: host orders rejected for every reason and accepted, cancels of host and hardware orders, fates in
+  another order than the sends, two rejects lost (one settled by a later send, one by reconcile), `MBOX_SPACE`
+  answering 0, a few, then 16, and a reconcile while a cancel drains. Every decision, entry and counter comes from
+  the models; the test compares the events, the gateway's counts and the snapshot's counters.
 - `firmware/tb/common/cosim_vectors.py` writes the smoke test's scenario (`smoke.vec`): a configuration the driver
-  loads into `HFT_Core`, packets through the whole core, a host order, and every expected ring entry, TX frame and
-  counter.
+  loads into `HFT_Core`, packets through the whole core, two host orders through `OrderGateway` (one the risk model
+  rejects, one it accepts), and every expected ring entry, TX frame, order event and counter.
 - A configuration travels as `cfg` lines (`firmware/tb/common/cfg_vectors.py` writes them, `read_config` reads
   them); a sample with a different value in every field checks the two against each other.
 
@@ -133,7 +196,7 @@ reference. The recipes write the files before each run, so they never go stale.
 | `just cpp` | Unit, replay, features and no-exceptions tests (Release, `$HFT_BUILD_DIR/cpp`); arguments go to ctest, e.g. `just cpp -R Driver` |
 | `just cpp-san` | The same plus the sanitizer test, with ASan, UBSan (no recovery) and `_GLIBCXX_ASSERTIONS` on every target (Debug, `$HFT_BUILD_DIR/cpp-san`) |
 | `just cosim` | `HFT_COSIM=ON`: every test above and the smoke test on two seeds; clang-tidy on the co-simulation files (`$HFT_BUILD_DIR/cosim`) |
-| `just bench` | The benchmarks in Release (`$HFT_BUILD_DIR/bench`), the results also in `results.json`; fails if a benchmark's own check failed. Arguments go to the benchmark, e.g. `just bench --benchmark_filter=PollEmpty` |
+| `just bench` | The benchmarks in Release (`$HFT_BUILD_DIR/bench`), the results also in `results.json`; fails if a benchmark's own check failed. Arguments go to the benchmark, e.g. `just bench --benchmark_filter=PollEmpty` or `--benchmark_filter=BM_Send` |
 | `just lint` | clang-format and clang-tidy on the other C++ files (with the RTL and Python gates) |
 | `just fmt` | clang-format in place |
 
