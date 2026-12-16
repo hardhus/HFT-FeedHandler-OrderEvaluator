@@ -47,10 +47,13 @@ struct Error {
     // An ITCH or ITCH_RAW entry whose kind, class and type do not go together (itch::decode; addr =
     // the entry's ring_idx, value = kind << 16 | itch_class << 8 | type).
     kItchEntry,
-    // A capacity of the book's structures out of range (OrderTable, Book; addr 0, value = the
-    // capacity asked, at most 0xFFFFFFFF).
+    // A capacity of the book's structures out of range (OrderTable, Book; addr 0 the orders, 1 a
+    // side's levels; value = the capacity asked, at most 0xFFFFFFFF).
     kBadCapacity,
-    kNoMemory,  // a book structure could not be allocated (addr 0, value = the MiB asked)
+    kNoMemory,  // a book structure could not be allocated (addr as kBadCapacity, value = the MiB)
+    // An add that did not fit the book (Book::on_entry; addr = the entry's ring_idx, value = the
+    // locate); not kept.
+    kBookCapacity,
   };
 
   Code code;

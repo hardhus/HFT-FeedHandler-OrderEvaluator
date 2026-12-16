@@ -97,6 +97,9 @@ std::string to_string(const Error& e) {
     case Error::Code::kNoMemory:
       return std::format("{} MiB could not be allocated (code {})", e.value,
                          std::to_underlying(e.code));
+    case Error::Code::kBookCapacity:
+      return std::format("add did not fit the book (entry {}, locate {}, code {})", e.addr, e.value,
+                         std::to_underlying(e.code));
   }
   return std::format("{} (register 0x{:04x}, read 0x{:08x}, code {})", what, e.addr, e.value,
                      std::to_underlying(e.code));
