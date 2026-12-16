@@ -33,7 +33,11 @@ Per message, in this order:
 - C takes the shares off the order's own level (its price is the execution price: N2).
 
 Unreliable (Soru 5, N6): the first reason and its sequence number are kept; only a new day (S 'O') or
-reset() clears it. Partial (S1-d): the book has not seen the day's Start of Messages since it was built or
+reset() clears it. A GAP entry comes after its packet's messages (core README), and the messages it misses come
+before the packet's first one: when the packet held the day's Start of Messages (first_seq <= its seq, in
+64-bit serial arithmetic), every missing message belongs to the day before and the gap does not mark the book
+(audit/23 S4-c). The day's seq is kept until the next S 'O' or reset(): sequence numbers that go back without
+either (a resync to an earlier seq, a new session) need a reset(). Partial (S1-d): the book has not seen the day's Start of Messages since it was built or
 reset; then any locate may have missed adds.
 
 Output per message (S1-e, M6): the net change of each level the message touched, in the order first touched
@@ -173,6 +177,7 @@ class Book:
         self._clear()
         self.unreliable: tuple[Reason, int | None] | None = None
         self.partial = True
+        self.day_seq: int | None = None  # the seq of the day's Start of Messages
 
     def _clear(self) -> None:
         self.sides = {(loc, s): _Side() for loc in self.locates for s in Side}
@@ -232,7 +237,10 @@ class Book:
 
     # ---- loss markers -------------------------------------------------------------------------------------------
 
-    def on_gap(self, seq: int) -> None:
+    def on_gap(self, seq: int, first_seq: int) -> None:
+        """A GAP entry: seq the first missing message, first_seq the packet's first one (S4-c)."""
+        if self.day_seq is not None and _serial_le(first_seq, self.day_seq):
+            return
         self._mark(Reason.GAP, seq)
 
     def on_overflow(self, seq: int) -> None:
@@ -251,6 +259,7 @@ class Book:
                 self._clear()
                 self.unreliable = None
                 self.partial = False
+                self.day_seq = seq
             return []
         if ev.locate not in self.locates:
             self._count(Count.OTHER_LOCATE)
@@ -395,6 +404,12 @@ class Book:
             if after != before:
                 out.append(TopChange(loc, side, None if after is None else Level(*after)))
         return out
+
+
+def _serial_le(a: int, b: int) -> bool:
+    """a <= b as 64-bit sequence numbers: (a - b) as a signed 64-bit number is <= 0."""
+    d = (a - b) & M64
+    return d == 0 or d >= 1 << 63
 
 
 def counts_dict(counts: tuple[int, ...]) -> dict[str, int]:

@@ -7,6 +7,7 @@ from the order table).
 
 import pytest
 from model.book import (
+    M64,
     Book,
     Count,
     Level,
@@ -365,7 +366,7 @@ def test_replace_at_its_own_price_on_a_full_side():
 
 def test_first_reason_is_kept():
     r = Run()
-    r.book.on_gap(40)
+    r.book.on_gap(40, 45)
     r.book.on_overflow(50)
     r.book.restart()
     r(add(0))
@@ -402,7 +403,7 @@ def test_start_of_messages_starts_a_new_day():
     r = Run(start=False)
     assert r.book.partial
     r(add(1, "B", 100, 10_000))
-    r.book.on_gap(5)
+    r.book.on_gap(5, 6)
     for code in "SQMEC":  # other event codes change nothing
         assert r(system(code)) == []
     assert r.book.partial and r.book.unreliable == (Reason.GAP, 5) and list(r.book.orders) == [1]
@@ -416,10 +417,57 @@ def test_start_of_messages_starts_a_new_day():
     r.done()
 
 
+@pytest.mark.parametrize("first", [10, 9])  # the day's S 'O' (seq 10) first in its packet, or after one more
+def test_gap_of_the_packet_with_the_start_of_messages(first):
+    """S4-c: the GAP entry follows its packet's messages; the missing ones come before the packet's first, so
+    before the day: the new day is not marked."""
+    r = Run(start=False)
+    r.seq = 9
+    assert r(system("O")) == []
+    r(add(1))
+    r.book.on_gap(5, first)
+    assert r.book.unreliable is None and not r.book.partial
+    r.done()
+
+
+def test_gap_after_the_day_marks():
+    r = Run()  # S 'O' at seq 1
+    r.book.on_gap(2, 2)  # the next packet: its missing messages are the day's
+    assert r.book.unreliable == (Reason.GAP, 2)
+
+
+def test_gap_before_any_day_marks():
+    r = Run(start=False)
+    r.book.on_gap(1, 4)
+    assert r.book.unreliable == (Reason.GAP, 1)
+
+
+@pytest.mark.parametrize("first,marked", [
+    (M64 - 2, False), (M64 - 1, False), (M64, True), (0, True), (1, True),
+    ((1 << 63) - 3, True), ((1 << 63) - 2, False),  # first - day: 2^63 - 1 is after, -2^63 before
+])  # fmt: skip
+def test_gap_compares_across_the_wrap(first, marked):
+    """Sequence numbers compare as 64-bit serial numbers (the core's D = S - E): after the day's S 'O' at
+    2^64 - 2, a packet from 2^64 - 1 or from the wrap on is the day's."""
+    r = Run(start=False)
+    r.seq = M64 - 2
+    r(system("O"))
+    assert r.book.day_seq == M64 - 1
+    r.book.on_gap(7, first)
+    assert r.book.unreliable == ((Reason.GAP, 7) if marked else None)
+
+
+def test_reset_forgets_the_day():
+    r = Run()  # S 'O' at seq 1
+    r.book.reset()
+    r.book.on_gap(1, 1)  # would not mark with the day kept
+    assert r.book.unreliable == (Reason.GAP, 1)
+
+
 def test_reset_empties_and_waits_for_the_day():
     r = Run()
     r(add(1))
-    r.book.on_gap(3)
+    r.book.on_gap(3, 4)
     r.book.reset()
     s = r.book.summary()
     assert (s.digest, s.orders, s.levels, s.unreliable, s.partial) == (0, 0, 0, None, True)
