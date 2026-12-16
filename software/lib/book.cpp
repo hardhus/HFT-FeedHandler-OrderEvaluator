@@ -58,7 +58,7 @@ Result<Book> Book::create(const BookOptions& options) {
   for (const uint16_t loc : options.locates) {
     if (slot[loc] == kNoSlot) slot[loc] = n++;
   }
-  const std::size_t sides = std::size_t{2} * std::max<uint32_t>(n, 1);
+  const std::size_t sides = std::size_t{2} * n;  // none booked: empty arrays, never read
   // Value-initialized: every page written now rather than on the hot path.
   Levels pool(new (std::nothrow) Level[sides * options.levels]());  // NOLINT(*-avoid-c-arrays)
   Words used(new (std::nothrow) uint32_t[sides]());                 // NOLINT(*-avoid-c-arrays)

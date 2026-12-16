@@ -117,10 +117,22 @@ TEST(OrderTable, InsertFindUpdateErase) {
 TEST(OrderTable, ErrorTextsNameTheirValue) {
   const std::string cap =
       to_string(Error{.code = Error::Code::kBadCapacity, .addr = 0, .value = 4096});
-  EXPECT_THAT(cap, testing::HasSubstr("capacity 4096 out of range"));
+  EXPECT_THAT(cap, testing::HasSubstr("capacity 4096 out of range (orders,"));
   const std::string mem = to_string(Error{.code = Error::Code::kNoMemory, .addr = 0, .value = 96});
-  EXPECT_THAT(mem, testing::HasSubstr("96 MiB could not be allocated"));
-  for (const auto& s : {cap, mem}) EXPECT_THAT(s, testing::Not(testing::HasSubstr("register")));
+  EXPECT_THAT(mem, testing::HasSubstr("96 MiB could not be allocated (orders,"));
+  // addr names the capacity: 1 a side's levels (Book), anything else is not one
+  const std::string lev =
+      to_string(Error{.code = Error::Code::kBadCapacity, .addr = 1, .value = 0});
+  EXPECT_THAT(lev, testing::HasSubstr("capacity 0 out of range (levels,"));
+  const std::string lev_mem =
+      to_string(Error{.code = Error::Code::kNoMemory, .addr = 1, .value = 5});
+  EXPECT_THAT(lev_mem, testing::HasSubstr("5 MiB could not be allocated (levels,"));
+  const std::string other =
+      to_string(Error{.code = Error::Code::kBadCapacity, .addr = 2, .value = 0});
+  EXPECT_THAT(other, testing::HasSubstr("(?,"));
+  for (const auto& s : {cap, mem, lev, lev_mem, other}) {
+    EXPECT_THAT(s, testing::Not(testing::HasSubstr("register")));
+  }
 }
 
 TEST(OrderTable, ZeroIsNeverAKey) {

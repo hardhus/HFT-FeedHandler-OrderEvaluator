@@ -1,6 +1,7 @@
 // hft::Error: see hft/error.hpp.
 #include "hft/error.hpp"
 
+#include <cstdint>
 #include <format>
 #include <string>
 #include <system_error>
@@ -13,6 +14,18 @@ namespace {
 std::string ring_entry(const char* what, const Error& e) {
   return std::format("{} (entry {}, read 0x{:x}, code {})", what, e.addr, e.value,
                      std::to_underlying(e.code));
+}
+
+// kBadCapacity's and kNoMemory's addr: which of the book's capacities.
+const char* capacity_of(uint32_t addr) {
+  switch (addr) {
+    case 0:
+      return "orders";
+    case 1:
+      return "levels";
+    default:
+      return "?";
+  }
 }
 
 }  // namespace
@@ -93,10 +106,11 @@ std::string to_string(const Error& e) {
     case Error::Code::kItchEntry:
       return ring_entry("ITCH entry whose kind, class and type do not go together", e);
     case Error::Code::kBadCapacity:
-      return std::format("capacity {} out of range (code {})", e.value, std::to_underlying(e.code));
-    case Error::Code::kNoMemory:
-      return std::format("{} MiB could not be allocated (code {})", e.value,
+      return std::format("capacity {} out of range ({}, code {})", e.value, capacity_of(e.addr),
                          std::to_underlying(e.code));
+    case Error::Code::kNoMemory:
+      return std::format("{} MiB could not be allocated ({}, code {})", e.value,
+                         capacity_of(e.addr), std::to_underlying(e.code));
     case Error::Code::kBookCapacity:
       return std::format("add did not fit the book (entry {}, locate {}, code {})", e.addr, e.value,
                          std::to_underlying(e.code));
