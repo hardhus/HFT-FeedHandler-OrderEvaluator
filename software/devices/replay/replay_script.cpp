@@ -108,9 +108,12 @@ class Reader {
     } else if (c == "expect_ring") {
       want_args(l, 1);
       script_.expect_ring.push_back(entry(l.words[1]));
-    } else if (c == "cfg" || c == "host" || c == "expect_order" || c == "expect_gateway") {
+    } else if (c == "cfg" || c == "host" || c == "expect_order" || c == "expect_gateway" ||
+               c == "book" || c == "reset" || c == "expect_event" || c == "expect_error" ||
+               c == "expect_summary") {
       // The driver's configuration (vectors::read_config), the host's actions and the order
-      // gateway's events (order_vectors.py): the tests read them; nothing for the device.
+      // gateway's events (order_vectors.py), the book's options and what it gives
+      // (book_vectors.py): the tests read them; nothing for the device.
     } else if (c == "end") {
       want_args(l, 0);
       ended_ = true;

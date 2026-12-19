@@ -22,6 +22,9 @@ Format: one command per line, fields separated by spaces, numbers in hex without
   host ..., expect_order ..., expect_gateway ...
                                  the host's actions and the order gateway's events (common/order_vectors.py);
                                  the device skips them
+  book ..., reset ..., expect_event ..., expect_error ..., expect_summary ...
+                                 the book's options and what it gives (common/book_vectors.py); the device skips
+                                 them
   end
 Usage: python firmware/tb/common/replay_vectors.py <out file>   (firmware/tb on PYTHONPATH)
 """
