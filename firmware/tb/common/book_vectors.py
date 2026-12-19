@@ -257,12 +257,37 @@ class Played:
     errors: int
 
 
+def take(book: Book, idx: int, entry: bytes, msgs: deque[tuple[int, Event]]) -> list[str]:
+    """One ring entry through the model (S1-a), msgs holding the messages the ring carries from it on; its lines
+    (expect_error, expect_event). Order entries give none, unless they carry overflow_before."""
+    f = desc_gen.decode(entry)
+    if f["flags"] & FLAG_OVERFLOW_BEFORE:
+        book.on_overflow(f["seq"])
+    kind = Kind(f["kind"])
+    lines = []
+    if kind == Kind.GAP:
+        book.on_gap(f["seq"], f["first_seq"])
+    elif kind in (Kind.ITCH, Kind.ITCH_RAW):
+        seq, ev = msgs.popleft()
+        assert seq == f["seq"], (idx, seq, f["seq"])
+        capacity = book.counts[Count.CAPACITY]
+        changes = book.on_message(seq, ev)
+        if book.counts[Count.CAPACITY] != capacity:
+            lines.append(f"expect_error {idx:x} capacity {ev.locate:x}")
+        lines += [event_line(idx, c) for c in changes]
+    book.audit()
+    return lines
+
+
+def ring_messages(items: list[RingPacket | RingOrder]) -> deque[tuple[int, Event]]:
+    """The messages the ring carries, in order: those of the packets that were not dropped."""
+    return deque(m for it in items if isinstance(it, RingPacket) and not it.dropped for m in it.msgs)
+
+
 def play(s: Scenario, entries: list[bytes]) -> Played:
     """The model over the ring's entries in order (S1-a); the expected lines."""
     book = Book({LOC, LOC2}, LEVELS, ORDERS)
-    msgs: deque[tuple[int, Event]] = deque(
-        m for it in s.items if isinstance(it, RingPacket) and not it.dropped for m in it.msgs
-    )
+    msgs = ring_messages(s.items)
     lines: list[str] = []
     errors = 0
     # the entry index where each day ends: its last item's last entry
@@ -273,22 +298,9 @@ def play(s: Scenario, entries: list[bytes]) -> Played:
         if idx in resets:
             book.reset()
             lines.append(f"reset {idx:x}")
-        f = desc_gen.decode(entry)
-        if f["flags"] & FLAG_OVERFLOW_BEFORE:
-            book.on_overflow(f["seq"])
-        kind = Kind(f["kind"])
-        if kind == Kind.GAP:
-            book.on_gap(f["seq"], f["first_seq"])
-        elif kind in (Kind.ITCH, Kind.ITCH_RAW):
-            seq, ev = msgs.popleft()
-            assert seq == f["seq"], (idx, seq, f["seq"])
-            capacity = book.counts[Count.CAPACITY]
-            changes = book.on_message(seq, ev)
-            if book.counts[Count.CAPACITY] != capacity:
-                lines.append(f"expect_error {idx:x} capacity {ev.locate:x}")
-                errors += 1
-            lines += [event_line(idx, c) for c in changes]
-        book.audit()
+        capacity = book.counts[Count.CAPACITY]
+        lines += take(book, idx, entry, msgs)
+        errors += book.counts[Count.CAPACITY] - capacity  # the model's own count, not the lines'
         last = idx == len(entries) - 1
         if idx in ends:
             reasons.append(book.unreliable)

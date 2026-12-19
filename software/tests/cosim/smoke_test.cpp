@@ -11,6 +11,9 @@
 // events must be the file's (their ts, the entry's masked timestamp, is checked there and zeroed
 // here), and at the end their counts must match the last snapshot's (audit/22 B10).
 //
+// hft::Book takes every entry in the same loop, after the gateway, as a strategy's consumer does
+// (audit/23 S7): its events and its summary after the last entry must be the file's.
+//
 // Masked fields (timestamps) are checked for order instead: each one non-decreasing in ring order
 // and between TS_SNAPSHOT of the first and the last snapshot. Every other byte must be equal. After
 // the drain the test runs on and checks that no further entry or frame appears.
@@ -34,7 +37,9 @@
 #include <utility>
 #include <vector>
 
+#include "book_lines.hpp"
 #include "config_reader.hpp"
+#include "hft/book.hpp"
 #include "hft/config.hpp"
 #include "hft/counters.hpp"
 #include "hft/csr.hpp"
@@ -175,9 +180,21 @@ class Runner {
     }
   }
 
-  // The gateway's lines (host, expect_order, expect_gateway); false for any other command.
-  bool order_line(const std::vector<std::string>& w) {
-    if (w[0] == "host") {
+  // The gateway's and the book's lines (host, expect_order, expect_gateway, book, expect_event,
+  // expect_summary); false for any other command.
+  bool consumer_line(const std::vector<std::string>& w) {
+    if (w[0] == "book") {
+      if (book_) fail("a second book");
+      book_want_.options = hft::vectors::book_options(w);
+      const auto& o = book_want_.options;
+      auto b = hft::Book::create({.locates = o.locates, .levels = o.levels, .orders = o.orders});
+      if (!b) fail("Book: " + hft::to_string(b.error()));
+      book_.emplace(std::move(*b));
+    } else if (w[0] == "expect_event" || w[0] == "expect_summary") {
+      std::string joined = w[0];
+      for (std::size_t i = 1; i < w.size(); ++i) joined += " " + w[i];
+      book_want_.lines.push_back(std::move(joined));
+    } else if (w[0] == "host") {
       host(w);
     } else if (w[0] == "expect_order") {
       want_events_.push_back(hft::vectors::expected_event(w));
@@ -206,6 +223,7 @@ class Runner {
     if (ts_.size() < 2) fail("the timestamp check needs two snapshots");
     check_counts();
     check_gateway();
+    check_book();
     const uint64_t lo = ts_.front();
     const uint64_t hi = ts_.back();
     for (const auto& [name, values] : masked_) {
@@ -228,25 +246,16 @@ class Runner {
  private:
   [[noreturn]] static void fail(const std::string& msg) { throw Failure(msg); }
 
-  // The next entry, through EventRing; a broken check fails the test.
+  // The next entry, through EventRing, to the gateway and then the book, as one consumer loop; a
+  // broken check fails the test.
   bool poll_entry() {
     if (!ring_) fail("a ring entry before the load");
     hft::Entry e;
     const hft::Result<bool> r = ring_->poll(e);
     if (!r) fail("EventRing: " + hft::to_string(r.error()));
     if (!*r) return false;
-    if (gw_) {
-      const auto events = gw_->on_entry(e);
-      if (!events) fail("on_entry: " + hft::to_string(events.error()));
-      for (hft::OrderEvent ev : *events) {
-        ev.ts = 0;  // the entry's masked timestamp
-        got_events_.push_back(hft::vectors::event_line(e.ring_idx(), ev));
-        if (ev.fate == hft::OrderFate::kSent)
-          ++counts_.at(ev.source == hft::OrderSource::kHost ? 0 : 1);
-        if (ev.fate == hft::OrderFate::kRejected) ++counts_.at(2);
-        if (ev.fate == hft::OrderFate::kLost) ++counts_.at(3);
-      }
-    }
+    if (gw_) to_gateway(*gw_, e);
+    if (book_) to_book(*book_, e);
     Bytes b(e.bytes().size());
     std::ranges::transform(e.bytes(), b.begin(),
                            [](std::byte x) { return std::to_integer<uint8_t>(x); });
@@ -309,10 +318,52 @@ class Runner {
     }
   }
 
+  void to_gateway(hft::OrderGateway& gw, const hft::Entry& e) {
+    const auto events = gw.on_entry(e);
+    if (!events) fail("on_entry: " + hft::to_string(events.error()));
+    for (hft::OrderEvent ev : *events) {
+      ev.ts = 0;  // the entry's masked timestamp
+      got_events_.push_back(hft::vectors::event_line(e.ring_idx(), ev));
+      if (ev.fate == hft::OrderFate::kSent)
+        ++counts_.at(ev.source == hft::OrderSource::kHost ? 0 : 1);
+      if (ev.fate == hft::OrderFate::kRejected) ++counts_.at(2);
+      if (ev.fate == hft::OrderFate::kLost) ++counts_.at(3);
+    }
+  }
+
+  void to_book(hft::Book& book, const hft::Entry& e) {
+    const auto events = book.on_entry(e);
+    if (!events) fail("Book: " + hft::to_string(events.error()));
+    for (const hft::book::Event& ev : *events) {
+      got_book_.push_back(hft::vectors::book_event_line(e.ring_idx(), ev));
+    }
+  }
+
+  // The book's events, then its summary after the last entry read, against the file's.
+  void check_book() {
+    if (!book_) fail("no book line");
+    if (got_.empty()) fail("the book's summary needs an entry");
+    std::vector<std::string> got = got_book_;
+    got.push_back(hft::vectors::book_summary_line(static_cast<uint32_t>(got_.size() - 1), *book_,
+                                                  book_want_.options.locates));
+    const auto& want = book_want_.lines;
+    for (std::size_t i = 0; i < std::max(got.size(), want.size()); ++i) {
+      const std::string g = i < got.size() ? got[i] : "(none)";
+      const std::string x = i < want.size() ? want[i] : "(none)";
+      if (g != x) fail(std::format("book line {}\n got  {}\n want {}", i, g, x));
+    }
+  }
+
   hft::SimDevice* dev_;  // not owned
   std::optional<hft::Driver> driver_;
   std::optional<hft::EventRing> ring_;
   std::optional<hft::OrderGateway> gw_;
+  std::optional<hft::Book> book_;
+  struct BookWant {
+    hft::vectors::BookOptions options;
+    std::vector<std::string> lines;  // expect_event and expect_summary, in order
+  } book_want_;
+  std::vector<std::string> got_book_;
   std::vector<std::string> got_events_, want_events_;
   std::optional<std::array<uint64_t, 3>> gateway_want_;  // budget_spent, max_user_ref, pending
   std::array<uint64_t, 4> counts_{};                     // Sent host, Sent hardware, Rejected, Lost
@@ -333,7 +384,7 @@ std::vector<hft::vectors::Line> read_file(const char* path) {
 bool step(Runner& r, hft::SimDevice& dev, const hft::Config& config,
           const std::vector<std::string>& w) {
   const std::string& c = w[0];
-  if (r.order_line(w) || c == "cfg") return false;  // cfg: read whole before the run
+  if (r.consumer_line(w) || c == "cfg") return false;  // cfg: read whole before the run
   if (c == "csr_r") {
     r.csr_r(static_cast<uint32_t>(num(w.at(1))), static_cast<uint32_t>(num(w.at(2))),
             static_cast<uint32_t>(num(w.at(3))));

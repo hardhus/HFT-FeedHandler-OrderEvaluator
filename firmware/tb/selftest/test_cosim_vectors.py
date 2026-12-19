@@ -8,7 +8,7 @@ from model.order import Source, decode_ouch, ip_checksum_ok, unwrap_soupbin
 
 COMMANDS = {"memory": 2, "cfg": None, "load": 1, "host": None, "csr_r": 3, "poll": 3, "tx_ready": 1, "rx": (1, 2),
             "idle": 1, "snapshot": 0, "drain": 2, "expect_ring": None, "expect_tx": 1, "expect_order": 16,
-            "expect_gateway": 3, "end": 0}  # fmt: skip
+            "expect_gateway": 3, "book": 3, "expect_event": 7, "expect_summary": 12, "end": 0}  # fmt: skip
 HOST = {"open": 1, "send": 7}
 
 
@@ -89,6 +89,24 @@ def test_host_orders_go_through_the_gateway_and_each_entry_gives_its_event():
         assert d["cfg_epoch"] == int(e[9], 16) and int(e[8], 16) == 0
     gateway = next(args for cmd, args in lines if cmd == "expect_gateway")
     assert [int(x, 16) for x in gateway] == [2, 2, 0]
+
+
+def test_the_book_takes_every_entry_with_the_gateway():
+    """audit/23 S7: the book of LOC opens with the gateway, before the first entry; its events come from the two Add
+    Orders of LOC (the level and the top), none from the order entries; its summary follows the last entry."""
+    lines = parsed()
+    cmds = [cmd for cmd, _ in lines]
+    assert cmds.index("book") < cmds.index("rx") and cmds.index("book") == cmds.index("host") + 1
+    assert [int(x, 16) for x in dict(lines)["book"]] == [cv.BOOK_LEVELS, cv.BOOK_ORDERS, cv.LOC]
+    entries = [decode(bytes.fromhex(args[0])) for cmd, args in lines if cmd == "expect_ring"]
+    adds = [i for i, d in enumerate(entries) if d["kind"] == Kind.ITCH and d["msg_type"] == ord("A")]
+    events = [args for cmd, args in lines if cmd == "expect_event"]
+    assert len(adds) == 2 and [(int(e[0], 16), e[1]) for e in events] == [(i, k) for i in adds for k in "LT"]
+    assert all(int(e[2], 16) == cv.LOC for e in events)
+    summary = [args for cmd, args in lines if cmd == "expect_summary"]
+    assert len(summary) == 1 and int(summary[0][0], 16) == len(entries) - 1
+    assert int(summary[0][3], 16) == 2 and summary[0][1] == summary[0][2], "two orders on one level: it is the top"
+    assert cmds[cmds.index("expect_summary") - 1] == "expect_event" and cmds[-2] == "csr_r"
 
 
 def test_counters_follow_the_scenario():

@@ -22,7 +22,7 @@
 #include <sstream>
 #include <string>
 
-#include "book_script.hpp"
+#include "book_lines.hpp"
 #include "hft/book.hpp"
 #include "hft/error.hpp"
 #include "hft/event_ring.hpp"
@@ -52,7 +52,7 @@ uint64_t peak_rss_mib() {
 
 // What the script asks: the book's options, the ring steps and file, the summaries by entry.
 struct Plan {
-  hft::book_script::Options book;
+  hft::vectors::BookOptions book;
   hft::replay::Script script;
   std::map<uint32_t, std::string> want;  // entry index -> its expect_summary line
   uint64_t total = 0;                    // entries in the ring_file
@@ -67,7 +67,7 @@ Plan read_plan(const std::filesystem::path& path) {
   std::istringstream lines_in(text.str());
   for (const auto& l : hft::vectors::read_lines(lines_in)) {
     const auto& w = l.words;
-    if (w[0] == "book") p.book = hft::book_script::options(w);
+    if (w[0] == "book") p.book = hft::vectors::book_options(w);
     if (w[0] == "expect_summary") {
       std::string joined = w[0];
       for (std::size_t i = 1; i < w.size(); ++i) joined += " " + w[i];
@@ -92,7 +92,7 @@ class Summaries {
 
   void after(uint32_t idx, const hft::Book& book) {
     if (next_ == plan_->want.end() || next_->first != idx) return;
-    const std::string got = hft::book_script::summary_line(idx, book, plan_->book.locates);
+    const std::string got = hft::vectors::book_summary_line(idx, book, plan_->book.locates);
     if (got != next_->second) {
       throw Error(std::format(
           "the summary after entry {} differs from the model's (entries {} to {}):\n  got  {}\n"
@@ -117,7 +117,7 @@ int run(const std::filesystem::path& path) {
   if (!book) throw Error("Book::create: " + to_string(book.error()));
   const std::size_t slots = plan.script.ring_bytes / hft::replay::kEntryBytes;
   hft::ReplayDevice dev(plan.script, kPace);  // a copy: small, its entries are in the ring_file
-  hft::book_script::open_ring(dev, plan.script);
+  hft::replay::open_ring(dev, plan.script);
   auto ring = hft::EventRing::create(dev, static_cast<unsigned>(std::countr_zero(slots)));
   if (!ring) throw Error("EventRing::create: " + to_string(ring.error()));
 

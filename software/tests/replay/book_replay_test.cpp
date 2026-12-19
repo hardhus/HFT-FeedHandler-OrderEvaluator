@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-#include "book_script.hpp"
+#include "book_lines.hpp"
 #include "hft/book.hpp"
 #include "hft/error.hpp"
 #include "hft/event_ring.hpp"
@@ -38,15 +38,9 @@ std::string slurp() {
   return s.str();
 }
 
-std::string event_line(uint32_t idx, const book::Event& e) {
-  return std::format("expect_event {:x} {} {:x} {} {:x} {:x} {:x}", idx,
-                     e.kind == book::Event::Kind::kLevel ? 'L' : 'T', e.locate,
-                     static_cast<int>(e.side), e.level.price, e.level.shares, e.level.orders);
-}
-
 // What the vector file expects: Book::create's options, and the lines the book must give, in order.
 struct Expected {
-  book_script::Options book;
+  vectors::BookOptions book;
   std::vector<std::string> lines;
   std::set<uint32_t> summary_at;  // the entries a summary follows
   std::set<uint32_t> reset_at;    // the entries a reset() comes before
@@ -57,7 +51,7 @@ Expected expected(const std::vector<vectors::Line>& lines) {
   for (const auto& l : lines) {
     const auto& w = l.words;
     if (w[0] == "book") {
-      x.book = book_script::options(w);
+      x.book = vectors::book_options(w);
     } else if (w[0] == "reset") {
       x.reset_at.insert(static_cast<uint32_t>(vectors::parse_hex(w.at(1))));
     } else if (w[0].starts_with("expect_") && w[0] != "expect_ring") {
@@ -78,7 +72,7 @@ void take(Book& book, const Entry& e, const Expected& x, std::vector<std::string
   if (x.reset_at.contains(idx)) book.reset();
   const auto events = book.on_entry(e);
   if (events) {
-    for (const book::Event& ev : *events) got.push_back(event_line(idx, ev));
+    for (const book::Event& ev : *events) got.push_back(vectors::book_event_line(idx, ev));
   } else {
     ASSERT_EQ(events.error().code, Error::Code::kBookCapacity)
         << "entry " << idx << ": " << to_string(events.error());
@@ -86,7 +80,7 @@ void take(Book& book, const Entry& e, const Expected& x, std::vector<std::string
     got.push_back(std::format("expect_error {:x} capacity {:x}", idx, events.error().value));
   }
   if (x.summary_at.contains(idx)) {
-    got.push_back(book_script::summary_line(idx, book, x.book.locates));
+    got.push_back(vectors::book_summary_line(idx, book, x.book.locates));
   }
 }
 
@@ -103,7 +97,7 @@ TEST(BookReplay, GivesThePythonModelsEventsAndSummaries) {
 
   ReplayDevice dev(script, 1);
   const std::size_t slots = script.ring_bytes / replay::kEntryBytes;
-  book_script::open_ring(dev, script);
+  replay::open_ring(dev, script);
   auto ring = EventRing::create(dev, static_cast<unsigned>(std::countr_zero(slots)));
   ASSERT_TRUE(ring.has_value()) << to_string(ring.error());
 

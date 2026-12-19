@@ -11,6 +11,11 @@ the ring order would depend on the TX timing, B2). Every decision is the risk mo
 UserRefNum and frame the TX model's. Expected: every ring entry (ring_idx and both ctrl bytes stamped), every TX
 frame, every event of the gateway (it takes every entry, from the load on), and the snapshot counters.
 
+The order book of LOC (audit/23 S7) takes every entry in the same loop as the gateway, as a strategy's consumer does:
+its events and its summary after the last entry are the book model's over the expected entries
+(book_vectors.take). The order entries leave it alone. The book's rules are S5's (the model's bytes); here the live
+chain feeds both consumers at once.
+
 Timestamps (sof_ts, tx_ts, reject_ts) depend on the cycle and the models do not predict them: they are 0 in the
 expected entry and listed as masked fields on its line. The C++ test checks that each masked field is non-decreasing
 in ring order and lies between TS_SNAPSHOT of the first and the last snapshot; every other byte must be equal. A host
@@ -29,6 +34,12 @@ Format: one command per line, fields separated by spaces, numbers in hex without
                                  entry's masked timestamp, checked there, so it is 0 here and not compared
   expect_gateway <budget_spent> <max_user_ref> <pending>
                                  at the end, with the counter identities of audit/22 B10 against the last snapshot
+  book <levels> <orders> <locate>
+                                 hft::Book with these options; every ring entry read from then on goes through its
+                                 on_entry() as well (after the gateway's)
+  expect_event ..., expect_summary ...
+                                 the book's events in order, then its summary after the last entry
+                                 (book_vectors.py's format)
   csr_r <addr> <data> <mask>     AXI-Lite read, OKAY and (rdata & mask) == data
   poll <addr> <data> <mask>      csr_r repeated until it matches (a bounded number of reads)
   tx_ready <percent>             probability of m_axis_tx_tready per net cycle
@@ -47,6 +58,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from model.book import Book
 from model.csr import addr
 from model.desc_gen import FIELDS, Kind
 from model.itch import Bitmap, Event, ItchClass, Outcome, encode
@@ -57,6 +69,7 @@ from model.ring import RingOrder, RingPacket, expect_entries, stamp
 from model.risk import Limits, Reason, Risk
 from model.strategy import PriceMode, PriceOp, QtyMode, Rule, make_order
 
+from common.book_vectors import ring_messages, summary_line, take
 from common.cfg_vectors import OrderPath, cfg_lines
 from common.csr_env import REASONS, LimCfg, MboxOrder, NetCfg, RuleCfg, TxCfg
 from common.feed_chain import EPOCH, FEED, FEED_IP, FEED_PORT, LOCAL_MAC, add_order, chain_rx, feed_frame
@@ -82,6 +95,7 @@ REJECTED_ORDER = MboxOrder(side=ord("B"), qty=100, price=2_000_000, locate=OTHER
 MBOX = MboxOrder(side=ord("S"), qty=250, price=1_234_500, locate=LOC, stock=b"AAPL    ", tif=ord("3"),
                  clordid=clordid(1))  # fmt: skip
 TS_FIELDS = ("sof_ts", "tx_ts", "reject_ts")
+BOOK_LEVELS, BOOK_ORDERS = 4, 16  # the book of LOC (audit/23 S7)
 
 
 def core_risk() -> Risk:
@@ -166,6 +180,7 @@ def scenario() -> Vectors:
     v.lines += cfg_lines(NET, {LOC}, RING_LOG2, FEED, order)
     v.lines.append(f"load {EPOCH:x}")
     v.lines.append(f"host open {PREFIX.hex()}")
+    v.lines.append(f"book {BOOK_LEVELS:x} {BOOK_ORDERS:x} {LOC:x}")
     v.lines.append("snapshot")
 
     # A: an admin message (raw entry) and an Add Order of LOC that fires the rule.
@@ -198,6 +213,7 @@ def scenario() -> Vectors:
     for f in v.frames:
         v.lines.append(f"expect_tx {f.hex()}")
     v.lines += order_events(v.items)
+    v.lines += book_lines(v.items, exp.entries)
     sent = [i for i in v.items if isinstance(i, RingOrder) and i.reason == Reason.NONE]
     # What the orders spent is what risk_check took from the budget (no KILL or TX_OFF reject here, B17).
     v.lines.append(f"expect_gateway {BUDGET - v.risk.budget:x} {max(i.user_ref for i in sent):x} 0")
@@ -215,6 +231,16 @@ def scenario() -> Vectors:
     v.r(addr("RING.RING_DONE_IDX"), len(exp.entries))
     v.lines.append("end")
     return v
+
+
+def book_lines(items: list[RingPacket | RingOrder], entries: list[bytes]) -> list[str]:
+    """The book model over every entry (audit/23 S7, book_vectors.take): its events, then its summary after the
+    last entry. The order entries give none; nothing marks or fails here."""
+    book = Book({LOC}, BOOK_LEVELS, BOOK_ORDERS)
+    msgs = ring_messages(items)
+    out = [line for idx, entry in enumerate(entries) for line in take(book, idx, entry, msgs)]
+    assert not msgs and book.unreliable is None and not any(ln.startswith("expect_error") for ln in out)
+    return [*out, summary_line(len(entries) - 1, book)]
 
 
 def order_events(items: list[RingPacket | RingOrder]) -> list[str]:

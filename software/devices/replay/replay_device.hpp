@@ -98,4 +98,12 @@ class ReplayDevice final : public Device {
   std::size_t block_pos_ = 0;  // the next entry in block_
 };
 
+namespace replay {
+// The host's side of a script's start, for the tests that play one through EventRing: the ring
+// memory zeroed and CONS_IDX 0 (host rule 1, before the enable), then the script's CSR steps up to
+// its first ring entry (or their end, when the entries come from a ring_file). A read that does
+// not give the script's value throws Error.
+void open_ring(ReplayDevice& dev, const Script& script);
+}  // namespace replay
+
 }  // namespace hft

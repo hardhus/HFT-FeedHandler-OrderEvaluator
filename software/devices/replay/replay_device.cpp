@@ -16,6 +16,7 @@
 
 #include "gen/event_desc.h"
 #include "gen/hft_csr.h"
+#include "hft/csr.hpp"
 #include "hft/error.hpp"
 #include "hft/ring_region.hpp"
 #include "replay_script.hpp"
@@ -217,6 +218,22 @@ void ReplayDevice::verify_done() {
   if (file_.peek() != std::ifstream::traits_type::eof()) {
     fail(std::format("ring_file {} (line {}) holds more than its {} entries", f->path.string(),
                      f->line, f->count));
+  }
+}
+
+void replay::open_ring(ReplayDevice& dev, const Script& script) {
+  std::ranges::fill(dev.event_ring_memory(), std::byte{0});
+  csr::write(dev, csr::kConsIdx, 0);
+  for (const auto& step : script.steps) {
+    if (std::holds_alternative<RingWrite>(step.action)) break;
+    if (const auto* w = std::get_if<CsrWrite>(&step.action)) {
+      dev.csr_write32(w->addr, w->value);
+    } else if (const auto* r = std::get_if<CsrRead>(&step.action)) {
+      if (const uint32_t got = dev.csr_read32(r->addr); got != r->value) {
+        throw Error(std::format("csr_r {:#x} (line {}) gave {:#x}, not {:#x}", r->addr, step.line,
+                                got, r->value));
+      }
+    }
   }
 }
 
