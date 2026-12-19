@@ -16,11 +16,10 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <variant>
 #include <vector>
 
+#include "book_script.hpp"
 #include "hft/book.hpp"
-#include "hft/csr.hpp"
 #include "hft/error.hpp"
 #include "hft/event_ring.hpp"
 #include "replay_device.hpp"
@@ -45,22 +44,9 @@ std::string event_line(uint32_t idx, const book::Event& e) {
                      static_cast<int>(e.side), e.level.price, e.level.shares, e.level.orders);
 }
 
-std::string summary_line(uint32_t idx, const book::Summary& s) {
-  std::string mark = "- -";
-  if (s.unreliable) {
-    mark = std::format("{} {}", static_cast<int>(s.unreliable->reason),
-                       s.unreliable->seq ? std::format("{:x}", *s.unreliable->seq) : "-");
-  }
-  return std::format("expect_summary {:x} {:016x} {:x} {:x} {:x} {:x} {:x} {:x} {} {}", idx,
-                     s.digest, s.orders, s.levels, s.counts[0], s.counts[1], s.counts[2],
-                     s.counts[3], mark, s.partial ? 1 : 0);
-}
-
 // What the vector file expects: Book::create's options, and the lines the book must give, in order.
 struct Expected {
-  std::vector<uint16_t> locates;
-  std::size_t levels = 0;
-  std::size_t orders = 0;
+  book_script::Options book;
   std::vector<std::string> lines;
   std::set<uint32_t> summary_at;  // the entries a summary follows
   std::set<uint32_t> reset_at;    // the entries a reset() comes before
@@ -71,11 +57,7 @@ Expected expected(const std::vector<vectors::Line>& lines) {
   for (const auto& l : lines) {
     const auto& w = l.words;
     if (w[0] == "book") {
-      x.levels = vectors::parse_hex(w.at(1));
-      x.orders = vectors::parse_hex(w.at(2));
-      for (std::size_t i = 3; i < w.size(); ++i) {
-        x.locates.push_back(static_cast<uint16_t>(vectors::parse_hex(w[i])));
-      }
+      x.book = book_script::options(w);
     } else if (w[0] == "reset") {
       x.reset_at.insert(static_cast<uint32_t>(vectors::parse_hex(w.at(1))));
     } else if (w[0].starts_with("expect_") && w[0] != "expect_ring") {
@@ -88,20 +70,6 @@ Expected expected(const std::vector<vectors::Line>& lines) {
     }
   }
   return x;
-}
-
-// The host's ring bring-up: the script's CSR steps up to its first ring entry.
-void open_ring(ReplayDevice& dev, const replay::Script& script) {
-  std::ranges::fill(dev.event_ring_memory(), std::byte{0});  // host rule 1, before the enable
-  csr::write(dev, csr::kConsIdx, 0);
-  for (const auto& step : script.steps) {
-    if (std::holds_alternative<replay::RingWrite>(step.action)) break;
-    if (const auto* w = std::get_if<replay::CsrWrite>(&step.action)) {
-      dev.csr_write32(w->addr, w->value);
-    } else if (const auto* r = std::get_if<replay::CsrRead>(&step.action)) {
-      EXPECT_EQ(dev.csr_read32(r->addr), r->value);
-    }
-  }
 }
 
 // One entry into the book; what it gives, as the vector file's lines.
@@ -117,7 +85,9 @@ void take(Book& book, const Entry& e, const Expected& x, std::vector<std::string
     EXPECT_EQ(events.error().addr, idx);
     got.push_back(std::format("expect_error {:x} capacity {:x}", idx, events.error().value));
   }
-  if (x.summary_at.contains(idx)) got.push_back(summary_line(idx, book.summary()));
+  if (x.summary_at.contains(idx)) {
+    got.push_back(book_script::summary_line(idx, book, x.book.locates));
+  }
 }
 
 TEST(BookReplay, GivesThePythonModelsEventsAndSummaries) {
@@ -126,13 +96,14 @@ TEST(BookReplay, GivesThePythonModelsEventsAndSummaries) {
   const Expected x = expected(vectors::read_lines(lines_in));
   std::istringstream script_in(text);
   const replay::Script script = replay::read_script(script_in);
-  ASSERT_FALSE(x.locates.empty()) << "no book line";
-  auto book = Book::create({.locates = x.locates, .levels = x.levels, .orders = x.orders});
+  ASSERT_FALSE(x.book.locates.empty()) << "no book line";
+  auto book =
+      Book::create({.locates = x.book.locates, .levels = x.book.levels, .orders = x.book.orders});
   ASSERT_TRUE(book.has_value()) << to_string(book.error());
 
   ReplayDevice dev(script, 1);
   const std::size_t slots = script.ring_bytes / replay::kEntryBytes;
-  ASSERT_NO_FATAL_FAILURE(open_ring(dev, script));
+  book_script::open_ring(dev, script);
   auto ring = EventRing::create(dev, static_cast<unsigned>(std::countr_zero(slots)));
   ASSERT_TRUE(ring.has_value()) << to_string(ring.error());
 

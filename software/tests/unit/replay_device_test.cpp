@@ -1,7 +1,7 @@
 // hft::replay::read_script and hft::ReplayDevice on small hand scripts (audit/19 S4): the reader's
 // rules, the device's CSR order, the zeroed ring at the enable, CONS_IDX, flow control, pace and
-// torn entries. Stamping against the Python ring model is in tests/replay/ (the generated
-// scenario); here an entry's bytes are compared only with the device's own output.
+// torn entries, ring_file. Stamping against the Python ring model is in tests/replay/ (the
+// generated scenario); here an entry's bytes are compared only with the device's own output.
 #include "replay_device.hpp"
 
 #include <gtest/gtest.h>
@@ -9,6 +9,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <ios>
 #include <span>
 #include <sstream>
 #include <string>
@@ -376,6 +381,208 @@ TEST(ReplayDevice, ATornEntryShowsLine0First) {
 TEST(ReplayDevice, ATornEntryShowsLine1First) {
   check_torn("1", 1, 1);
   check_torn("1", 1, 4);
+}
+
+// ---- ring_file (audit/23 S6)
+
+// A file entry: kind GAP, its number in bytes 0-1 of line 0 and in line 1.
+Entry file_entry(uint64_t i) {
+  Entry e{};
+  e[20] = std::byte{3};
+  e[0] = e[kLine] = static_cast<std::byte>(i & 0xFF);
+  e[1] = e[kLine + 1] = static_cast<std::byte>((i >> 8) & 0xFF);
+  return e;
+}
+
+// A fresh directory for this test's files.
+std::filesystem::path test_dir() {
+  const auto* t = ::testing::UnitTest::GetInstance()->current_test_info();
+  auto d = std::filesystem::temp_directory_path() /
+           (std::string("hft_ring_file_") + t->test_suite_name() + "_" + t->name());
+  std::filesystem::remove_all(d);
+  std::filesystem::create_directories(d);
+  return d;
+}
+
+// n file entries, plus `extra_bytes` zero bytes after them; entry `stamped` (if any) with ctrl0
+// set.
+void write_entries(const std::filesystem::path& p, uint64_t n, std::size_t extra_bytes = 0,
+                   uint64_t stamped = UINT64_MAX) {
+  std::ofstream out(p, std::ios::binary | std::ios::trunc);
+  for (uint64_t i = 0; i < n; ++i) {
+    Entry e = file_entry(i);
+    if (i == stamped) e[kCtrl0] = std::byte{1};
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): ostream writes chars
+    out.write(reinterpret_cast<const char*>(e.data()), kEntryBytes);
+  }
+  out << std::string(extra_bytes, '\0');
+}
+
+replay::Script file_script(const std::string& body, const std::filesystem::path& base) {
+  std::istringstream in(memory_line() + body + "end\n");
+  return replay::read_script(in, base);
+}
+
+std::string file_error_of(const std::string& body, const std::filesystem::path& base) {
+  try {
+    file_script(body, base);
+  } catch (const vectors::Error& e) {
+    return e.what();
+  }
+  return "no error";
+}
+
+TEST(ReadScript, ReadsARingFileFromTheScriptsDirectory) {
+  const auto d = test_dir();
+  write_entries(d / "e.bin", 0x11);
+  const auto s = file_script(enable_line() + "ring_file e.bin 11\n", d);
+  ASSERT_TRUE(s.ring_file);
+  const replay::RingFile f = s.ring_file.value_or(replay::RingFile{});
+  EXPECT_EQ(f.path, d / "e.bin");
+  EXPECT_EQ(f.count, 0x11U);
+  EXPECT_EQ(f.line, 3U);
+  EXPECT_EQ(s.steps.size(), 1U) << "the entries are not steps";
+  // An absolute path stays as it is.
+  const auto abs = file_script(enable_line() + "ring_file " + (d / "e.bin").string() + " 11\n",
+                               std::filesystem::path("/nowhere"));
+  EXPECT_EQ(abs.ring_file.value_or(replay::RingFile{}).path, d / "e.bin");
+  EXPECT_FALSE(script("").ring_file);
+}
+
+TEST(ReadScript, RejectsABadOrMisplacedRingFile) {
+  const auto d = test_dir();
+  write_entries(d / "e.bin", 2);
+  write_entries(d / "short.bin", 1, kEntryBytes - 1);
+  const std::string f = "ring_file e.bin 2\n";
+  const std::string size =
+      "line 3 (ring_file): ring_file " + (d / "e.bin").string() + " is 256 bytes, not ";
+  EXPECT_EQ(file_error_of(enable_line() + "ring_file e.bin 1\n", d), size + "1 entries of 128");
+  EXPECT_EQ(file_error_of(enable_line() + "ring_file e.bin 3\n", d), size + "3 entries of 128");
+  EXPECT_EQ(file_error_of(enable_line() + "ring_file short.bin 1\n", d),
+            "line 3 (ring_file): ring_file " + (d / "short.bin").string() +
+                " is 255 bytes, not 1 entries of 128");
+  EXPECT_EQ(file_error_of(enable_line() + "ring_file e.bin 0\n", d),
+            "line 3 (ring_file): ring_file of 0 entries");
+  EXPECT_TRUE(
+      file_error_of(enable_line() + "ring_file none.bin 1\n", d)
+          .starts_with("line 3 (ring_file): ring_file " + (d / "none.bin").string() + ": "));
+  EXPECT_EQ(file_error_of(enable_line() + "ring_file e.bin\n", d),
+            "line 3 (ring_file): ring_file takes 2 arguments");
+  EXPECT_EQ(file_error_of(f, d), "line 2 (ring_file): ring_file before the RING_CTRL enable");
+  for (const std::string& after : {f, std::string("csr_w 804 0\n"), std::string("csr_r 818 0\n"),
+                                   "ring " + entry_hex(1) + "\n"}) {
+    const auto cmd = after.substr(0, after.find(' '));
+    std::string body = enable_line();
+    body += f;
+    body += after;
+    EXPECT_EQ(file_error_of(body, d),
+              "line 4 (" + cmd + "): after ring_file (its entries come after every step)")
+        << cmd;
+  }
+  // What the device skips may follow.
+  EXPECT_TRUE(file_script(enable_line() + f + "expect_summary 0\n", d).ring_file);
+}
+
+// More than one read block (4096 entries) on a ring of 16: every entry stamped, in order, after the
+// script's own ring entry; the host's next step named while file entries are left.
+TEST(ReplayDevice, PlaysTheRingFileAfterTheStepsInBlocks) {
+  const auto d = test_dir();
+  constexpr uint64_t kN = 4096 + 5;
+  write_entries(d / "e.bin", kN);
+  ReplayDevice dev(file_script(enable_line() + "ring " + entry_hex(0xEE) + "\nring_file e.bin " +
+                                   std::format("{:x}", kN) + "\n",
+                               d),
+                   16);
+  enable(dev);
+  uint64_t taken = 0;  // entries the host checked (CONS_IDX)
+  while (taken < kN + 1) {
+    dev.poll_hook();
+    ASSERT_GT(dev.written(), taken) << "the device stopped at " << taken;
+    for (; taken < dev.written(); ++taken) {
+      const auto s = slot(dev, taken % 16);
+      uint32_t idx = 0;
+      std::memcpy(&idx, s.data() + kRingIdx, sizeof idx);
+      ASSERT_EQ(idx, taken);
+      const auto phase = ((taken >> 4) & 1) == 0 ? std::byte{desc::kCtrlPhase} : std::byte{0};
+      ASSERT_EQ(s[kCtrl0], std::byte{desc::kVersion} | phase) << taken;
+      ASSERT_EQ(s[kCtrl1], s[kCtrl0]);
+      if (taken == 0) {
+        ASSERT_EQ(s[0], std::byte{0xEE});
+        continue;
+      }
+      const Entry want = file_entry(taken - 1);
+      ASSERT_EQ(s[0], want[0]) << taken;
+      ASSERT_EQ(s[1], want[1]) << taken;
+      ASSERT_EQ(s[kLine], want[kLine]) << taken;
+      ASSERT_EQ(s[kLine + 1], want[kLine + 1]) << taken;
+    }
+    if (taken == 2) {
+      try {
+        dev.verify_done();
+        FAIL() << "file entries are left";
+      } catch (const replay::Error& e) {
+        EXPECT_STREQ(e.what(),
+                     ("the script was not played to its end: the next is ring_file entry " +
+                      std::format("{} of {} (line 4)", dev.written() - 1, kN))
+                         .c_str());
+      }
+      EXPECT_THROW(dev.csr_write32(0x804, 0), replay::Error);
+    }
+    dev.csr_write32(kConsIdx, static_cast<uint32_t>(taken));
+  }
+  EXPECT_EQ(dev.written(), kN + 1);
+  dev.poll_hook();
+  EXPECT_EQ(dev.written(), kN + 1) << "nothing after the last entry";
+  dev.verify_done();
+}
+
+TEST(ReplayDevice, RejectsAStampedEntryInTheRingFile) {
+  const auto d = test_dir();
+  write_entries(d / "e.bin", 20, 0, 18);
+  ReplayDevice dev(file_script(enable_line() + "ring_file e.bin 14\n", d), 32);
+  enable(dev);
+  try {
+    dev.poll_hook();
+    FAIL() << "a stamped entry";
+  } catch (const replay::Error& e) {
+    EXPECT_STREQ(e.what(), ("ring_file " + (d / "e.bin").string() +
+                            " (line 3) entry 18: a ring entry must be unstamped (ring_idx and "
+                            "ctrl bytes 0)")
+                               .c_str());
+  }
+}
+
+// The size is checked when the script is read; a file that changes before it is played is caught
+// too.
+TEST(ReplayDevice, CatchesARingFileThatChangedAfterTheRead) {
+  const auto d = test_dir();
+  write_entries(d / "e.bin", 3);
+  ReplayDevice shorter(file_script(enable_line() + "ring_file e.bin 3\n", d), 8);
+  write_entries(d / "e.bin", 2);
+  enable(shorter);
+  try {
+    shorter.poll_hook();
+    FAIL() << "a file that ends early";
+  } catch (const replay::Error& e) {
+    EXPECT_STREQ(
+        e.what(),
+        ("ring_file " + (d / "e.bin").string() + " (line 3) ends before entry 2 of 3").c_str());
+  }
+  write_entries(d / "e.bin", 3);
+  ReplayDevice longer(file_script(enable_line() + "ring_file e.bin 3\n", d), 8);
+  write_entries(d / "e.bin", 4);
+  enable(longer);
+  longer.poll_hook();
+  EXPECT_EQ(longer.written(), 3U);
+  try {
+    longer.verify_done();
+    FAIL() << "a file with more entries";
+  } catch (const replay::Error& e) {
+    EXPECT_STREQ(e.what(),
+                 ("ring_file " + (d / "e.bin").string() + " (line 3) holds more than its 3 entries")
+                     .c_str());
+  }
+  std::filesystem::remove_all(d);
 }
 
 }  // namespace

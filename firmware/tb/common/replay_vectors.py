@@ -17,7 +17,11 @@ Format: one command per line, fields separated by spaces, numbers in hex without
   csr_r <addr> <data>            the host's next CSR read, answered with data
   ring <entry> [torn <0|1>]      the next ring entry, unstamped; torn: the line made visible first (0: bytes 0-63,
                                  1: bytes 64-127), the other one on the next poll
-  expect_ring <entry>            the entries as the ring holds them (stamped), in ring order; tests only
+  ring_file <path> <count>       after every step (no csr_w, csr_r or ring after it; at most one, after the enable):
+                                 count unstamped entries read from a binary file of exactly count * 128 bytes, as
+                                 the device writes them (never torn); path relative to the script's directory
+                                 (common/book_real.py, audit/23 S6)
+  expect_ring <entry>           the entries as the ring holds them (stamped), in ring order; tests only
   cfg ...                        the driver's configuration (common/cfg_vectors.py); the device skips it
   host ..., expect_order ..., expect_gateway ...
                                  the host's actions and the order gateway's events (common/order_vectors.py);

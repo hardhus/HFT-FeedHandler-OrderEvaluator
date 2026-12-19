@@ -5,8 +5,10 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <istream>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #include "gen/event_desc.h"
@@ -47,18 +49,6 @@ Entry entry(const std::string& word) {
   return e;
 }
 
-// ReplayDevice stamps ring_idx and the ctrl bytes; a value there means a stamped entry was given
-// by mistake.
-void check_unstamped(const Entry& e) {
-  const auto idx = offsetof(hft::desc::EosEntry, ring_idx);
-  const bool idx_zero = std::all_of(e.begin() + idx, e.begin() + idx + sizeof(uint32_t),
-                                    [](std::byte b) { return b == std::byte{0}; });
-  if (!idx_zero || e[offsetof(hft::desc::EosEntry, ctrl0)] != std::byte{0} ||
-      e[offsetof(hft::desc::EosEntry, ctrl1)] != std::byte{0}) {
-    throw Error("a ring entry must be unstamped (ring_idx and ctrl bytes 0)");
-  }
-}
-
 RingWrite ring_write(const vectors::Line& l) {
   if (l.words.size() != 2 && l.words.size() != 4) throw Error("ring takes <entry> [torn <0|1>]");
   RingWrite w{.entry = entry(l.words[1]), .torn = RingWrite::Torn::kNone};
@@ -87,6 +77,8 @@ void memory(const vectors::Line& l, Script& s) {
 // The reader's state across lines: the script so far, and the rules that span lines.
 class Reader {
  public:
+  explicit Reader(std::filesystem::path base) : base_(std::move(base)) {}
+
   // One line; `first`: it is the file's first non-empty line.
   void take(const vectors::Line& l, bool first) {
     const std::string& c = l.words[0];
@@ -94,8 +86,13 @@ class Reader {
     if (first != (c == "memory")) {
       throw Error(first ? "the first line must be memory" : "memory only as the first line");
     }
+    if (script_.ring_file && (c == "csr_w" || c == "csr_r" || c == "ring" || c == "ring_file")) {
+      throw Error("after ring_file (its entries come after every step)");
+    }
     if (c == "memory") {
       memory(l, script_);
+    } else if (c == "ring_file") {
+      ring_file(l);
     } else if (c == "csr_w") {
       csr_w(l);
     } else if (c == "csr_r") {
@@ -138,6 +135,23 @@ class Reader {
     script_.steps.push_back({.line = l.number, .action = w});
   }
 
+  void ring_file(const vectors::Line& l) {
+    want_args(l, 2);
+    if (!enabled_) throw Error("ring_file before the RING_CTRL enable");
+    RingFile f{
+        .path = base_ / l.words[1], .count = vectors::parse_hex(l.words[2]), .line = l.number};
+    if (f.count == 0) throw Error("ring_file of 0 entries");
+    std::error_code ec;
+    const uintmax_t size = std::filesystem::file_size(f.path, ec);
+    if (ec) throw Error("ring_file " + f.path.string() + ": " + ec.message());
+    if (size / kEntryBytes != f.count || size % kEntryBytes != 0) {
+      throw Error("ring_file " + f.path.string() + " is " + std::to_string(size) + " bytes, not " +
+                  std::to_string(f.count) + " entries of " + std::to_string(kEntryBytes));
+    }
+    script_.ring_file = std::move(f);
+  }
+
+  std::filesystem::path base_;
   Script script_;
   bool ended_ = false;
   bool enabled_ = false;
@@ -149,9 +163,19 @@ bool is_ring_enable(uint32_t addr, uint32_t value) {
   return addr == kRingCtrl && (value & HFT_CSR__RING__RING_CTRL__ENABLE_bm) != 0;
 }
 
-Script read_script(std::istream& in) {
+void check_unstamped(const Entry& e) {
+  const auto idx = offsetof(hft::desc::EosEntry, ring_idx);
+  const bool idx_zero = std::all_of(e.begin() + idx, e.begin() + idx + sizeof(uint32_t),
+                                    [](std::byte b) { return b == std::byte{0}; });
+  if (!idx_zero || e[offsetof(hft::desc::EosEntry, ctrl0)] != std::byte{0} ||
+      e[offsetof(hft::desc::EosEntry, ctrl1)] != std::byte{0}) {
+    throw Error("a ring entry must be unstamped (ring_idx and ctrl bytes 0)");
+  }
+}
+
+Script read_script(std::istream& in, const std::filesystem::path& base) {
   const auto lines = vectors::read_lines(in);
-  Reader r;
+  Reader r(base);
   for (std::size_t i = 0; i < lines.size(); ++i) {
     try {
       r.take(lines[i], i == 0);

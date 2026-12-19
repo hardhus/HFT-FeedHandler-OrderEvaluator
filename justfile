@@ -159,11 +159,19 @@ test-one NAME *ARGS:
 
 # Real-data model check (audit/12 S11): download the manifest's Nasdaq ranges into build/itch-real
 # (firmware/tb/data/itch_real.toml, SHA-256 checked; the data never enters the repo) and check the
-# ITCH and Mold models on them (a few minutes)
+# ITCH and Mold models on them, and the order book against its model (audit/23 S6: hft_book_real, built here in
+# Release under $HFT_BUILD_DIR/cpp-real, plays each range; about 10 minutes)
 [positional-arguments]
+[script("bash")]
 [unix]
 itch-real *ARGS:
-    uv run pytest -n auto --dist loadgroup -m real --junitxml=build/itch-real-results.xml firmware/tb/real "$@"
+    set -euo pipefail
+    out="$HFT_BUILD_DIR/cpp-real"
+    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_SANITIZE=OFF -DHFT_COSIM=OFF
+    cmake --build "$out/cmake" -j "$(nproc)" --target hft_book_real
+    HFT_BOOK_REAL="$out/cmake/tests/real/hft_book_real" \
+      uv run pytest -n auto --dist loadgroup -m real --junitxml=build/itch-real-results.xml -o junit_logging=system-out \
+      firmware/tb/real "$@"
 
 # Real data through the RTL: itch_decoder on every message of each range (about 75 min per source)
 # and the system test on its windows

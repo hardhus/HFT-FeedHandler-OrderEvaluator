@@ -1,71 +1,58 @@
-"""The order book model on real Nasdaq TotalView-ITCH 5.0 data (audit/23 S1, Soru 6, N4, §2.11).
+"""The order book on real Nasdaq TotalView-ITCH 5.0 data (audit/23 S1, S6; Soru 6, N4, §2.11).
 
-Marker `real`, run with `just itch-real` (common/itch_real.py downloads each manifest source).
+Marker `real`, run with `just itch-real` (common/itch_real.py downloads each manifest source; the recipe builds
+hft_book_real in Release and gives its path in HFT_BOOK_REAL).
 
-Per source, every message through itch.expect (no mask, no filter) and the book, with every locate of the
-day's Stock Directory booked and the capacities the C++ test uses (4096 levels per side, 2^22 orders):
-- nothing unknown, nothing at another locate, no integrity or capacity error, never unreliable, and not
-  partial (each range starts at the day's Start of Messages);
-- the model's own audit (levels and digest rebuilt from the order table) every AUDIT_EVERY messages and at
-  the end.
-Crossed and locked books are not errors (N4). The run's figures are printed (pytest -s or the log).
-The cyclic garbage collector is off during the run: the model makes no reference cycles, and with millions of
-live orders its passes cost about a third of the run (audit/23 S1).
+Per source, two processes in turn:
+- common/book_real.py: every message through itch.expect and the Python book model, every locate of the day's
+  Stock Directory booked (4096 levels per side, 2^22 orders); the model's checks (nothing unknown, nothing at
+  another locate, no integrity or capacity error, never unreliable, not partial, its audit) and the script and
+  ring entries for C++. Its own process, so its memory is free before C++ runs.
+- hft_book_real: the entries through ReplayDevice and hft::EventRing into hft::Book, every summary equal to the
+  model's (software/tests/real/book_real.cpp). One source at a time under a file lock: the book takes about
+  1.7 GiB on the 2025 range, and WSL has 2.9 GiB (audit/23 S6-d).
+The figures of both are printed (pytest -s or the log). On success the entry file (over 1 GiB) is deleted; on a
+failure it stays and the message gives the command that runs the C++ side again.
 """
 
-import gc
-import resource
-import time
+import fcntl
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
-from common.itch_real import Retired, fetch, load, messages
-from model.book import Book, counts_dict
-from model.itch import Bitmap, ItchConfig, expect
+from common import book_real
+from common.itch_real import Retired, fetch, load
 
 pytestmark = pytest.mark.real
 
 SOURCES = load()
-LEVELS = 4096  # per side of one locate (audit/23 §2.11: the largest seen is 3694)
-ORDERS = 1 << 22  # the largest seen is 1,636,266
-AUDIT_EVERY = 1 << 20
+TB = Path(__file__).resolve().parents[1]  # firmware/tb
 
 
-def directory(path) -> set[int]:
-    """The locates of the range's Stock Directory messages (the book's configuration)."""
-    return {int.from_bytes(m[1:3], "big") for m in messages(path) if m[0] == ord("R")}
+def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PYTHONPATH": str(TB)}
+    return subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
 
 
 @pytest.mark.parametrize("name", SOURCES)
 def test_book_real(name: str):
-    src = SOURCES[name]
+    exe = os.environ.get("HFT_BOOK_REAL", "")
+    assert exe and Path(exe).is_file(), f"HFT_BOOK_REAL='{exe}' is not hft_book_real (just itch-real builds it)"
     try:
-        path = fetch(src)
+        fetch(SOURCES[name])
     except Retired as e:
         pytest.skip(str(e))
-    t0 = time.perf_counter()
-    locates = directory(path)
-    assert len(locates) == src.expect["directory"]
-    book = Book(locates, LEVELS, ORDERS)
-    cfg, bitmap = ItchConfig(), Bitmap()
-    peak_orders = peak_levels = 0
-    n = 0
-    gc.disable()
-    try:
-        for n, msg in enumerate(messages(path), 1):
-            ev, _ = expect(msg, cfg, bitmap)
-            book.on_message(n, ev)
-            peak_orders = max(peak_orders, len(book.orders))
-            peak_levels = max(peak_levels, book.n_levels)
-            if n % AUDIT_EVERY == 0:
-                book.audit()
-        book.audit()
-    finally:
-        gc.enable()
-    s = book.summary()
-    print(
-        f"\n{name}: {n} messages in {time.perf_counter() - t0:.0f} s; at the end {s.orders} orders, "
-        f"{s.levels} levels, digest {s.digest:016x}; peaks {peak_orders} orders, {peak_levels} levels, "
-        f"peak RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss >> 10} MiB"
+    gen = run([sys.executable, str(TB / "common" / "book_real.py"), name])
+    print(f"\n{gen.stdout}{gen.stderr}", end="")
+    assert gen.returncode == 0, f"book_real.py {name} failed:\n{gen.stdout}{gen.stderr}"
+    vec, entries = book_real.paths(name)
+    with (vec.parent / "book_real.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        cpp = run([exe, str(vec)])
+    print(f"{cpp.stdout}{cpp.stderr}", end="")
+    assert cpp.returncode == 0, (
+        f"hft_book_real {name} failed:\n{cpp.stdout}{cpp.stderr}\nthe entries stay; again: {exe} {vec}"
     )
-    assert counts_dict(s.counts) == {}
-    assert s.unreliable is None and not s.partial
+    entries.unlink()

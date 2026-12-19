@@ -34,8 +34,9 @@ Format: replay_vectors.py's, and lines the device skips:
                                                an event of the entry at ring index idx, in order; side 0 bid,
                                                1 ask; T with orders 0: the side is empty
   expect_error <idx> capacity <locate>         on_entry gave kBookCapacity for this entry (value: the locate)
-  expect_summary <idx> <digest> <orders> <levels> <unknown_ref> <other_locate> <integrity> <capacity>
-                 <reason|-> <seq|-> <partial>  Book::summary() after the entry at idx
+  expect_summary <idx> <digest> <tops> <orders> <levels> <unknown_ref> <other_locate> <integrity> <capacity>
+                 <reason|-> <seq|-> <partial>  Book::summary() after the entry at idx, and the tops digest
+                                               (model Book.tops(): the best level of every booked side)
 Usage: python firmware/tb/common/book_vectors.py <out file>   (firmware/tb on PYTHONPATH)
 """
 
@@ -45,7 +46,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from model import desc_gen, mold
-from model.book import Book, Count, LevelChange, Reason, Summary, TopChange
+from model.book import Book, Count, LevelChange, Reason, TopChange
 from model.csr import addr
 from model.desc_gen import FLAG_OVERFLOW_BEFORE, Kind
 from model.itch import PRICE_MAX, Event, encode
@@ -234,14 +235,18 @@ def event_line(idx: int, c: LevelChange | TopChange) -> str:
     return f"expect_event {idx:x} T {c.locate:x} {side_of(c)} {price:x} {shares:x} {orders:x}"
 
 
-def summary_line(idx: int, s: Summary) -> str:
+def summary_line(idx: int, book: Book) -> str:
+    s = book.summary()
     counts = " ".join(f"{s.counts[c]:x}" for c in Count)
     if s.unreliable is None:
         mark = "- -"
     else:
         reason, seq = s.unreliable
         mark = f"{int(reason)} {'-' if seq is None else f'{seq:x}'}"
-    return f"expect_summary {idx:x} {s.digest:016x} {s.orders:x} {s.levels:x} {counts} {mark} {int(s.partial)}"
+    return (
+        f"expect_summary {idx:x} {s.digest:016x} {book.tops():016x} {s.orders:x} {s.levels:x} {counts} {mark} "
+        f"{int(s.partial)}"
+    )
 
 
 @dataclass
@@ -288,7 +293,7 @@ def play(s: Scenario, entries: list[bytes]) -> Played:
         if idx in ends:
             reasons.append(book.unreliable)
         if idx % SUMMARY_EVERY == SUMMARY_EVERY - 1 or idx in ends or last:
-            lines.append(summary_line(idx, book.summary()))
+            lines.append(summary_line(idx, book))
     assert not msgs, "messages the ring does not carry"
     return Played(lines, reasons, tuple(book.counts), errors)
 

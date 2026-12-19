@@ -83,8 +83,17 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     timeout-minutes: 30
+    # hft_book_real (audit/23 S6) is C++: GCC 14, as in the ci job.
+    env:
+      CC: gcc-14
+      CXX: g++-14
     steps:
       - uses: actions/checkout@v7
+
+      - name: GCC 14
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-14
 
       - name: Cache pinned tools
         uses: actions/cache@v6

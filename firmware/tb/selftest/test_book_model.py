@@ -133,6 +133,27 @@ def test_digest_is_the_sum_of_level_hashes():
     r.done()
 
 
+def test_tops_is_the_sum_of_the_best_levels_hashes():
+    """The highest bid and the lowest ask of each booked side; an empty side (all of LOC2) adds nothing."""
+    r = Run()
+    assert r.book.tops() == 0
+    r(add(1, "B", 100, 10_000))
+    r(add(2, "B", 50, 9_900))
+    r(add(3, "B", 10, 10_000))
+    r(add(4, "S", 70, 10_200))
+    r(add(5, "S", 30, 10_100))
+    m = 1 << 64
+    assert r.book.tops() == (level_hash(LOC, B, 10_000, 110, 2) + level_hash(LOC, S, 10_100, 30, 1)) % m
+    r(delete(1))
+    r(delete(3))
+    r(delete(5))
+    assert r.book.tops() == (level_hash(LOC, B, 9_900, 50, 1) + level_hash(LOC, S, 10_200, 70, 1)) % m
+    r(delete(2))
+    r(delete(4))
+    assert r.book.tops() == 0
+    r.done()
+
+
 # ---- adds, levels, tops -------------------------------------------------------------------------------------
 
 

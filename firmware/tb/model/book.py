@@ -206,6 +206,18 @@ class Book:
         shares, orders = s.levels[price]
         return price, shares, orders
 
+    def tops(self) -> int:
+        """The tops digest (audit/23 §2.21): level_hash of the best level of each booked locate's two sides, summed
+        mod 2^64, an empty side 0. The summary's digest is a sum over every level and cannot see their order; this
+        sees which level is best."""
+        out = 0
+        for locate in self.locates:
+            for side in Side:
+                b = self._best(locate, side)
+                if b is not None:
+                    out += level_hash(locate, side, *b)
+        return out & M64
+
     def top(self, locate: int, side: Side, n: int) -> list[Level]:
         """The n best levels, best first."""
         s = self.sides[(locate, side)]

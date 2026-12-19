@@ -12,9 +12,11 @@
 //   contract). This is stricter than host rule 3 ("never past PROD_IDX", which counts bursts
 //   started): a torn entry does not count until its second line is in memory, so a host that
 //   takes a half-written entry is caught.
+// - A ring_file's entries follow the last step, read from the file in blocks as they are written
+//   (never all in memory) and stamped the same way; each is checked unstamped as it is read.
 // - Every mismatch throws hft::replay::Error at once, naming the script line. verify_done()
-//   checks that the script was played to its end; the destructor does not check (a destructor
-//   must not throw).
+//   checks that the script was played to its end, the ring_file's last entry included and nothing
+//   after it in the file; the destructor does not check (a destructor must not throw).
 //
 // The memory is a RingRegion (page aligned, as on a board). Host rule 1 (zero the ring before the
 // enable): it starts filled with kStale, every byte a
@@ -28,6 +30,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -61,7 +64,8 @@ class ReplayDevice final : public Device {
   void poll_hook() override;
 
   // Throws unless every step was played (no entry left half written).
-  void verify_done() const;
+  // Not const: it looks past the ring_file's last entry.
+  void verify_done();
 
   // Entries in memory whole; the last CONS_IDX written.
   [[nodiscard]] uint64_t written() const { return written_; }
@@ -70,6 +74,11 @@ class ReplayDevice final : public Device {
  private:
   [[noreturn]] static void fail(const std::string& what);
   [[nodiscard]] const replay::Step* next() const;
+  // What the host sees next after the steps: the ring_file's next entry, or the end.
+  [[nodiscard]] std::string rest() const;
+  // The ring_file's next entry (nullptr after its last), read in blocks.
+  const replay::Entry* file_entry();
+  [[nodiscard]] bool full() const;
   void write_line(const replay::Entry& entry, std::size_t line);
   [[nodiscard]] replay::Entry stamped(const replay::Entry& entry) const;
 
@@ -83,6 +92,10 @@ class ReplayDevice final : public Device {
   uint32_t cons_ = 0;          // CONS_IDX
   bool half_written_ = false;  // the cursor's torn entry has its first line in memory
   replay::Entry pending_{};    // that entry, stamped
+  std::ifstream file_;         // the ring_file
+  uint64_t file_taken_ = 0;    // its entries written
+  std::vector<replay::Entry> block_;
+  std::size_t block_pos_ = 0;  // the next entry in block_
 };
 
 }  // namespace hft
