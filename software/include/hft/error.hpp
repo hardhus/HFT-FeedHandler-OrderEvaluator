@@ -54,6 +54,10 @@ struct Error {
     // An add that did not fit the book (Book::on_entry; addr = the entry's ring_idx, value = the
     // locate); not kept.
     kBookCapacity,
+    // The strategies (software/apps):
+    kStrategyConfig,  // a value out of range (addr = the field's place in the config, from 0)
+    kStrategyOrder,   // an order its strategy could not have sent (addr = the rule, value = shares)
+    kRuleArmed,       // reconciled() while the rule may be armed (addr = the rule, value 0)
   };
 
   Code code;

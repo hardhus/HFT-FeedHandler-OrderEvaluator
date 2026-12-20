@@ -114,6 +114,15 @@ std::string to_string(const Error& e) {
     case Error::Code::kBookCapacity:
       return std::format("add did not fit the book (entry {}, locate {}, code {})", e.addr, e.value,
                          std::to_underlying(e.code));
+    case Error::Code::kStrategyConfig:
+      return std::format("strategy configuration out of range (field {}, value {}, code {})",
+                         e.addr, e.value, std::to_underlying(e.code));
+    case Error::Code::kStrategyOrder:
+      return std::format("order its strategy could not have sent (rule {}, {} shares, code {})",
+                         e.addr, e.value, std::to_underlying(e.code));
+    case Error::Code::kRuleArmed:
+      return std::format("reconciled while the rule may be armed (rule {}, code {})", e.addr,
+                         std::to_underlying(e.code));
   }
   return std::format("{} (register 0x{:04x}, read 0x{:08x}, code {})", what, e.addr, e.value,
                      std::to_underlying(e.code));

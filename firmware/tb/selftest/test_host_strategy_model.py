@@ -416,6 +416,11 @@ def test_the_first_stop_stays():
     lp.s.pause()
     lp.s.resume()
     assert (lp.s.run, lp.s.stopped_by) == (Run.STOPPED, Reason.QTY)
+    t = taker()
+    t.update(True), t.update(False), t.update(True)  # two orders under way
+    t.on_order(rule_event(Fate.REJECTED, Reason.LOCATE))
+    t.on_order(rule_event(Fate.REJECTED, Reason.NOTIONAL))
+    assert (t.run, t.stopped_by) == (Run.STOPPED, Reason.LOCATE)
 
 
 def test_other_orders_do_not_count():
@@ -536,6 +541,9 @@ def test_a_reset_spends_the_holds():
     assert (t.exposure.held, t.exposure.spent, t.run) == (0, 100, Run.PAUSED)
     assert t.update(True) is None  # nothing to disarm: the reset did it
     t.resume()
+    assert t.update(True) == Command.ARM
+    t.after_reset()
+    t.resume()  # before any update()
     assert t.update(True) == Command.ARM
 
 
