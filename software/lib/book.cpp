@@ -99,9 +99,17 @@ Book::SideRef Book::side_of(uint16_t locate, Side side) const {
 std::size_t Book::position(SideRef s, Side side, uint32_t price, bool& found) {
   const uint32_t k = key(side, price);
   Level* const end = s.first + *s.used;
-  const Level* const it = std::lower_bound(s.first, end, k, [side](const Level& lv, uint32_t want) {
-    return key(side, lv.price) < want;
-  });
+  // From the top first (most entries touch one of the best levels, audit/23 §2.12), then a binary
+  // search of the rest.
+  Level* it = end;
+  for (std::size_t n = 0; it != s.first && key(side, it[-1].price) >= k; ++n, --it) {
+    if (n == 16) {
+      it = std::lower_bound(s.first, it, k, [side](const Level& lv, uint32_t want) {
+        return key(side, lv.price) < want;
+      });
+      break;
+    }
+  }
   found = it != end && it->price == price;
   return static_cast<std::size_t>(it - s.first);
 }
@@ -304,29 +312,29 @@ Result<void> Book::on(const itch::OrderReplace& m, uint32_t at) {
 
 // ---- book changes -------------------------------------------------------------------------------
 
-void Book::note(uint16_t locate, Side side, uint32_t price) {
+Book::Place Book::note(uint16_t locate, Side side, uint32_t price) {
   if (!top_before_) {
     top_before_ = best(locate, side);
     top_locate_ = locate;
     top_side_ = side;
   }
-  for (std::size_t i = 0; i < n_touched_; ++i) {
-    if (touched_[i].price == price) return;  // one side per entry: the price names the level
-  }
   bool found = false;
   const SideRef s = side_of(locate, side);
   const std::size_t i = position(s, side, price, found);
+  for (std::size_t t = 0; t < n_touched_; ++t) {
+    // One side per entry: the price names the level.
+    if (touched_[t].price == price) return {.at = i, .found = found};
+  }
   touched_[n_touched_++] = Touched{.locate = locate,
                                    .side = side,
                                    .price = price,
                                    .before = found ? std::optional(s.first[i]) : std::nullopt};
+  return {.at = i, .found = found};
 }
 
 void Book::add_to_level(uint16_t locate, Side side, uint32_t price, uint64_t shares) {
-  note(locate, side, price);
-  bool found = false;
+  const auto [i, found] = note(locate, side, price);
   const SideRef s = side_of(locate, side);
-  const std::size_t i = position(s, side, price, found);
   if (!found) {
     std::copy_backward(s.first + i, s.first + *s.used, s.first + *s.used + 1);
     s.first[i] = Level{.price = price};
@@ -338,10 +346,8 @@ void Book::add_to_level(uint16_t locate, Side side, uint32_t price, uint64_t sha
 
 void Book::take(uint64_t ref, OrderTable::Order o, uint64_t shares) {
   const Side side{o.side};
-  note(o.locate, side, o.price);
-  bool found = false;
+  const std::size_t i = note(o.locate, side, o.price).at;
   const SideRef s = side_of(o.locate, side);
-  const std::size_t i = position(s, side, o.price, found);
   const bool close = shares == o.shares;
   s.first[i].shares -= shares;
   if (close) {

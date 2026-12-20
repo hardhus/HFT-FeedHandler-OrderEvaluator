@@ -194,6 +194,11 @@ class Book {
     Level* first;
     uint32_t* used;
   };
+  // Where a price is in its side's array, or would go; found: it is there.
+  struct Place {
+    std::size_t at;
+    bool found;
+  };
   // A level's state before the entry's first change to it.
   struct Touched {
     uint16_t locate;
@@ -247,7 +252,7 @@ class Book {
   void reduce(const itch::Header& h, uint64_t ref, std::optional<uint64_t> shares);
 
   // Book changes, remembering the touched level and side first.
-  void note(uint16_t locate, Side side, uint32_t price);
+  Place note(uint16_t locate, Side side, uint32_t price);  // the price's place now
   void add_to_level(uint16_t locate, Side side, uint32_t price, uint64_t shares);
   // shares off the order (at most what is left); the order closes at 0.
   void take(uint64_t ref, OrderTable::Order o, uint64_t shares);

@@ -252,6 +252,43 @@ TEST(Book, SidesKeepTheBestPriceLast) {
   EXPECT_EQ(r.book.orders(), 8U);
 }
 
+// More levels than the search scans from the top: each depth is found, and a new level goes in
+// right behind it.
+TEST(Book, EveryDepthOfALongSideIsFound) {
+  constexpr uint32_t kDepth = 40;
+  constexpr uint64_t kNewRef = 1000;
+  for (const Side side : {kB, kS}) {
+    SCOPED_TRACE(side == kB ? "bids" : "asks");
+    const char c = side == kB ? 'B' : 'S';
+    // half: 2 per level from the best one (0); odd: between two levels
+    const auto price = [side](uint32_t half) {
+      return side == kB ? 10'000 - (10 * half) : 10'000 + (10 * half);
+    };
+    Feed r(kDepth + 1, kDepth + 1);
+    std::vector<Level> want;  // best last
+    for (uint32_t d = kDepth; d-- > 0;) {
+      r(add(d + 1, c, 100 + d, price(2 * d)));
+      want.push_back(lv(price(2 * d), 100 + d, 1));
+    }
+    ASSERT_EQ(r.levels(side), want);
+    for (uint32_t d = 0; d < kDepth; ++d) {
+      SCOPED_TRACE(d);
+      const std::size_t at = kDepth - 1 - d;
+      const uint32_t behind = price((2 * d) + 1);
+      EXPECT_EQ(r(add(kNewRef, c, 5, behind)), (std::vector{lc(side, behind, 5, 1)}));
+      std::vector<Level> with = want;
+      with.insert(with.begin() + static_cast<std::ptrdiff_t>(at), lv(behind, 5, 1));
+      EXPECT_EQ(r.levels(side), with);
+      EXPECT_EQ(r(del(kNewRef)), (std::vector{lc(side, behind, 0, 0)}));
+      --want[at].shares;
+      std::vector<Event> events{lc(side, want[at].price, want[at].shares, 1)};
+      if (d == 0) events.push_back(tc(side, want[at].price, want[at].shares, 1));
+      EXPECT_EQ(r(exe(d + 1, 1)), events);
+      EXPECT_EQ(r.levels(side), want);
+    }
+  }
+}
+
 TEST(Book, FAddsAsA) {
   Feed r;
   Msg f = add(1, 'S', 9, 10'000);
