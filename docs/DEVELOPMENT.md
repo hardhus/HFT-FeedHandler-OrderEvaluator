@@ -72,7 +72,7 @@ just cpp-san              # the same with ASan, UBSan and libstdc++'s assertions
 just test-one reset_sync  # tests matching a name (pytest -k)
 just test-one net_model   # golden-model self-tests only (no simulator, seconds)
 just waves reset_sync     # re-run with FST tracing and print the .fst paths
-just itch-real            # real Nasdaq data: the model check (downloads into build/itch-real, a few minutes)
+just itch-real            # real Nasdaq data: the models and the C++ book (downloads into build/itch-real, ~10 min)
 just itch-real-rtl        # real Nasdaq data through itch_decoder and the system test (see below)
 just latency              # the latency tables of the last tc_latency_report runs (build/latency_report.md)
 just coverage             # merge every run's coverage, map the audit/04 crosses (`just ci`: --strict)
@@ -176,6 +176,10 @@ the WSL disk is much faster than `/mnt/d`, see `.env.example`):
   minutes and the arm64 one about 29; the Pi 14 plus 14, WSL 33 plus 17. The C3 mutation gate
   (`audit/c3-mutasyon/s9_mut.py`, 40 mutants, under `build/c3-mut`) takes about 45 minutes on WSL, its first
   build and its co-simulation mutant (about 7) included.
+  After C4 (1108 tests, `just cpp-san` and `just cosim` with 257 and 256 C++ tests): the x64 `ci` job about 41
+  minutes and the arm64 one about 31; the Pi 15 plus 14, WSL 25 plus 15. The C4 mutation gate
+  (`audit/c4-mutasyon/s9_mut.py`, 68 mutants, under `build/c4-mut`) takes about 30 minutes on WSL once its builds are
+  warm. Run one gate at a time: two side by side ran an 8 GB machine out of memory.
 - **Every run has a seed.** Each test prints a line such as
   `[hft] reset_sync seed=1302067203 build=reset_sync_33b5cad549 ... (rerun: HFT_SEED=1302067203)`.
   The seed drives cocotb's `random` and Verilator's randomized initial state (`--x-initial unique`): flops without a
@@ -279,7 +283,11 @@ not match after a fresh download means the file on the server changed, and the t
 
 - `just test` deselects the marker (`-m 'not real'` in `pyproject.toml`), so it never needs the network.
 - `just itch-real` (`firmware/tb/real/`): the ITCH and Mold models on every message, with order-book consistency
-  checks. About 2.5 minutes on WSL with the data downloaded; CI job `itch-real` on every push (about 2 minutes).
+  checks, and the C++ book: `book_real.py` runs the Python book model over the range and writes the ring entries and
+  the model's summaries, then `hft_book_real` (built by the recipe in Release) plays them into `hft::Book` and
+  compares. About 9 minutes on WSL with the data downloaded; CI job `itch-real` on every push (4 to 6 minutes). The
+  C++ side takes up to 1.7 GiB of memory, so it runs one source at a time. Its entry files (over 1 GiB a source) are
+  deleted on success; after a failure they stay, and the message gives the command that runs the C++ side again.
 - `just itch-real-rtl` (`tc_real_itch` of `test_itch_decoder` and `test_rx_csr`): `itch_decoder` on every message
   of each range at line rate, and the system test on the `system` windows (the whole range would take hours
   there). On the GitHub runners the four run in parallel: `itch_decoder` takes 25 (arm64) to 42 (x64) minutes per
@@ -311,17 +319,19 @@ through ctest and need no simulator:
 - **unit** (`tests/unit/`): the vector reader, `ReplayDevice`, the CSR layer, the configuration, the driver's
   error paths and order path commands on `MockDevice` (GoogleMock), `RingRegion` and `EventRing`'s mechanics on
   hand-written entries, `OrderGateway` (the mailbox writes, the fates, reconcile, the step after a reset) on
-  GoogleMock with a real ring, GoogleTest;
+  GoogleMock with a real ring, `hft::itch` on hand-written messages, `OrderTable` and `Book` (every rule, 40 levels
+  a side), GoogleTest;
 - **replay** (`tests/replay/`): the scenarios the Python side writes from its models, played by `ReplayDevice`:
   the ring (`replay_vectors.py`: wrap, torn entries, a full ring, the host's ring rules), the driver
   (`driver_vectors.py`: each configuration's whole load sequence, and the counters), `EventRing`
-  (`ring_vectors.py`: four passes of every kind, read at eight paces, byte for byte) and `OrderGateway`
-  (`order_vectors.py`: orders, cancels, lost rejects and a reconcile, every fate and counter from the models);
+  (`ring_vectors.py`: four passes of every kind, read at eight paces, byte for byte), `OrderGateway`
+  (`order_vectors.py`: orders, cancels, lost rejects and a reconcile, every fate and counter from the models) and
+  `Book` (`book_vectors.py`: every message type, integrity error, loss and full capacity, every event from the model);
 - **no exceptions** (`lib.no_exceptions.*`): each `libhft` source compiled once more with `-fno-exceptions`;
 - **features** (`tests/features/`): `include/hft/features.hpp` compiled with each feature removed, one below the
   version it needs and at exactly it, so every check is shown to stop the build.
 
-`just cpp` writes the replay, driver, ring and order vectors, builds in Release and runs them in seconds; arguments go to ctest
+`just cpp` writes the replay, driver, ring, order and book vectors, builds in Release and runs them in seconds; arguments go to ctest
 (`just cpp -R Replay`, `just cpp --output-on-failure`). `just cpp-san` builds every target, GoogleTest included,
 in Debug with `-fsanitize=address,undefined -fno-sanitize-recover=all` and `-D_GLIBCXX_ASSERTIONS`, and adds the
 sanitizer test (`tests/san/`): a heap overflow, a signed overflow and a vector index past the end must each stop
@@ -339,6 +349,15 @@ entry arrives by DMA and its first read can miss the cache, so these are the con
 68 and 53 ns per order, on WSL about 59 and 68; `on_entry()` of an ITCH entry about 8 ns on the Pi and 9 to 10 on
 WSL. On a board each write is a posted PCIe write and the `MBOX_SPACE` read a round trip of about a microsecond, so
 these are the gateway's floor, not an order's latency.
+
+After C4, `Book::on_entry()` (`BM_Book*`, synthetic streams on 64 locates with 400 live orders each, in the measured
+mix of the two real ranges, 2019 then 2025): on the Pi 5 about 255 and 220 to 230 ns per message, on WSL about 190
+and 150. By type, an Add and its Delete about 180 ns per message on the Pi and 130 on WSL, a Replace to another price
+about 365 and 275; a new level at the far end of a 1024-level side, the worst shift measured, about 650 and 290. The
+real ranges with every symbol booked do not fit the caches: the book alone took about 193 and 161 ns per message on a
+quiet WSL (`hft_book_real` prints it). `BM_Search` compares the level searches; scanning 16 levels from the top, then
+binary search, was the fastest at 4096 levels on both machines, and on the real data 5 to 12 % faster than binary
+search alone.
 
 `just doctor` checks the compiler CMake will use (`$CXX`, else `g++`) against `features.hpp`. Ubuntu 24.04 ships
 GCC 13: install `g++-14` and set `CC=gcc-14 CXX=g++-14` (CI does this). Debian 13 and the Pi's OS have GCC 14.
@@ -360,7 +379,8 @@ same `hft::Device` interface (`software/include/hft/device.hpp`) a board will im
   `CONS_IDX` write every second entry, so the RTL gets them. At the end its count must equal `RING_WRITTEN` and
   `RING_COMMIT_ENTRIES`, and `CONS_IDX` must read back the last index it reported. Every entry also goes to the gateway, whose events,
   budget and UserRefNum must be the models' and whose Sent and Rejected counts must match the snapshot's
-  `ORDERS_SENT_*` and `RISK_REJECT_*` counters. The C++ side only executes and compares; it has no golden model of its own. The
+  `ORDERS_SENT_*` and `RISK_REJECT_*` counters. The same loop gives every entry to `hft::Book` too, whose events and last
+  summary must be the book model's. The C++ side only executes and compares; it has no golden model of its own. The
   timestamps the models cannot predict are listed as masked fields and checked for order and range instead.
   `tb/selftest/test_cosim_vectors.py` checks the generator.
 - `just cosim` writes the vectors into `build/cosim/`, configures `software/` with `HFT_COSIM=ON` (Verilator's

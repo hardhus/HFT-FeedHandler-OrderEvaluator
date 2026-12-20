@@ -2,9 +2,9 @@
 
 The C++ software that runs the FPGA from the host. Today it holds the host library `libhft` (typed register access,
 the driver: the load after reset, the order path's commands, the snapshot and the counters; the event ring's
-consumer; the order gateway: host orders through the mailbox and every order's fate from the ring), the device
-interface it runs on, three test devices, the vector files they play, the tests and the benchmarks. The ITCH events,
-the order book and the strategies come in later phases (audit/18, C4 onwards).
+consumer; the ITCH messages and the order book built from them; the order gateway: host orders through the mailbox
+and every order's fate from the ring), the device interface it runs on, three test devices, the vector files they
+play, the tests and the benchmarks. The strategies come in later phases (audit/18, C5 onwards).
 
 C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Google Benchmark are pinned in
 [`deps.env`](deps.env) and built from the source trees `just setup` unpacks into `.tools/googletest` and
@@ -21,28 +21,32 @@ C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Goo
 | `include/hft/order_gateway.hpp`, `lib/order_gateway.cpp` | `hft::OrderGateway`: host orders through the mailbox, their ClOrdIDs, every order's fate from the ring, `reconcile` and the step after a reset |
 | `include/hft/counters.hpp` | `hft::Snapshot` and `hft::LiveCounts` |
 | `include/hft/event_ring.hpp`, `lib/event_ring.cpp` | `hft::EventRing`: the event ring's busy-poll consumer, `hft::Entry` and the run's counts |
+| `include/hft/itch.hpp` | `hft::itch`: the ITCH messages of the ring's ITCH and ITCH_RAW entries as typed values |
+| `include/hft/book.hpp`, `lib/book.cpp` | `hft::Book`: the order book of the booked locates, its events, marks and counters |
+| `include/hft/order_table.hpp`, `lib/order_table.cpp` | `hft::OrderTable`: the book's `order_ref` to order map |
 | `include/hft/ring_region.hpp`, `lib/ring_region.cpp` | `hft::RingRegion`: page-aligned, zeroed, prefaulted memory for the ring |
 | `include/hft/error.hpp`, `lib/error.cpp` | `hft::Error` and `hft::Result<T>` (`std::expected`) |
 | `include/hft/features.hpp` | Every C++23 feature the code uses, checked by its feature-test macro: a compiler or library without one stops with the feature's name. A new feature is added here before its first use |
 | `include/gen/` | Generated, never edited: the CSR map (`hft_csr.h`, from `firmware/rdl/`) and the ring entry layout (`event_desc.h`); `just gen` writes them, `just gen-check` checks them |
 | `lib/` | `libhft` (`hft`): the host library, without exceptions (a test compiles each file with `-fno-exceptions`) |
-| `devices/vectors/` | The vector file reader the test devices share, `read_config` for the `cfg` lines and the order gateway's lines (`order_lines`) (`hft_vectors`) |
+| `devices/vectors/` | The vector file reader the test devices share, `read_config` for the `cfg` lines, the order gateway's lines (`order_lines`) and the book's (`book_lines`) (`hft_vectors`) |
 | `devices/mock/` | `hft::MockDevice`: `hft::Device` in GoogleMock, for the driver's error paths (`hft_mock`) |
 | `devices/replay/` | `hft::ReplayDevice`: a scenario played into the ring, no simulator (`hft_replay`) |
 | `devices/sim/` | `hft::SimDevice`: `HFT_Core` under Verilator (`hft_sim`; only with `HFT_COSIM=ON`) |
-| `tests/unit/` | GoogleTest unit tests: the reader, ReplayDevice, the CSR layer, the configuration, the driver (on MockDevice), the ring consumer and the order gateway |
-| `tests/replay/` | Tests on the scenarios `replay_vectors.py`, `driver_vectors.py`, `ring_vectors.py` and `order_vectors.py` write, played by ReplayDevice |
+| `tests/unit/` | GoogleTest unit tests: the reader, ReplayDevice, the CSR layer, the configuration, the driver (on MockDevice), the ring consumer, the order gateway, the ITCH messages, the order table and the book |
+| `tests/replay/` | Tests on the scenarios `replay_vectors.py`, `driver_vectors.py`, `ring_vectors.py`, `order_vectors.py` and `book_vectors.py` write, played by ReplayDevice |
+| `tests/real/` | `hft_book_real`: the book on a real Nasdaq range (built always, run only by `just itch-real`) |
 | `tests/features/` | `features.hpp` compiled with each feature taken away, one below the version the code needs and at exactly it |
 | `tests/san/` | The sanitizer build's own test: ASan, UBSan and libstdc++'s assertions each stop their kind of bug |
 | `tests/cosim/` | The co-simulation smoke test on `SimDevice` (only with `HFT_COSIM=ON`) |
-| `bench/` | Google Benchmark: `EventRing::poll()`, `OrderGateway::send()` and `on_entry()` (`just bench`) |
+| `bench/` | Google Benchmark: `EventRing::poll()`, `OrderGateway::send()` and `on_entry()`, `Book::on_entry()` (`just bench`) |
 
 Every source file belongs to a CMake target; the selftest `test_every_cpp_file_is_built` checks it, so a file is
 neither left unbuilt nor unlinted.
 
 ## The host library
 
-Five layers, each on the one below:
+The layers, from the device up (the order book and the order gateway stand side by side on the event ring):
 
 - **`hft::Device`**: 32-bit CSR reads and writes, the ring memory, a poll hook. Nothing above it knows which device
   it runs on.
@@ -75,6 +79,17 @@ Five layers, each on the one below:
   `cfg_epoch` is passed on unchecked, because ring order does not keep it monotonic. The hot path allocates nothing,
   throws nothing and makes no virtual call but the `CONS_IDX` write; the polling loop calls `Device::poll_hook()`,
   not `poll()`.
+- **`hft::itch`**: `decode()` gives the message of an ITCH or ITCH_RAW entry as one typed value per TotalView-ITCH
+  5.0 message. The ORDER and TRADE classes come with the fields the core normalized; of the raw messages S, R and H
+  are decoded here (big-endian, `std::byteswap`) and every other one is `Other`: its class, length and first 64
+  bytes. Values are passed as they are. An entry whose kind, class and type do not go together is `kItchEntry`.
+- **`hft::Book`**: the order book of the booked locates. `on_entry()` takes every ring entry, of every kind, in ring
+  order, applies A, F, E, C, X, D and U, and returns at most three events: each touched price level's net change, then
+  the side's new best level if it changed. Per locate and side the levels are one sorted array with the best price
+  last (most changes are near the top); a price is searched in the 16 levels from the top, then by binary search.
+  `OrderTable` maps `order_ref` to the order: open addressing at a load of at most 1/2, deletion without tombstones.
+  The booked locates and both capacities are fixed at `create()`, which takes and zeroes all memory: 24 bytes per
+  table slot, 16 per level. The hot path allocates nothing and throws nothing.
 - **`hft::OrderGateway`**: the host's orders (core README "Order path"). `send()` writes one order field by field,
   then `MBOX_SEND` (12 writes, posted), and returns its OrderId: the count of orders sent before it. Its ClOrdID is
   a 2 to 4 character prefix, the OrderId in 10 base-36 digits, spaces to 14 bytes; the prefix is kept unique per
@@ -85,6 +100,22 @@ Five layers, each on the one below:
   learns: Sent (`ORDER_SENT`, with its UserRefNum), Rejected (`RISK_REJECT`: a decision's reject, or a kill or a
   `tx_en` fall cancelling an order queued for TX) and Lost; hardware orders' entries give events too (their rule,
   no OrderId). The hot path allocates nothing and throws nothing; the register accesses are its virtual calls.
+
+**When the book can be trusted.** `unreliable()` gives the first reason the book may be wrong, with its sequence
+number: a gap in the feed, entries lost on a full ring (`overflow_before`), a malformed order message, a message that
+contradicts the book (an integrity error), an add that did not fit, or a `restart()`. The book goes on taking
+entries, but the mark stays until the next day's Start of Messages (System Event `O`), which empties the book, or
+`reset()`. `partial()` is true until a Start of Messages was seen: a book started within the day misses the orders
+added before. An `order_ref` the book does not know is counted, not an error (a symbol filter or a late start gives
+them); a crossed or locked book is not an error either (both real ranges have them). Lost messages are not recovered
+here: that needs a session outside this library (MoldUDP64 retransmission, GLIMPSE). Call `Book::restart()` with every
+`EventRing::restart()`, and `reset()` when the sequence numbers go back without a Start of Messages.
+
+**The book's capacities.** An add that finds the table or its side full is not applied: `on_entry()` returns
+`kBookCapacity` for that entry, the book is marked and the next entry is taken. The real-data test books every locate
+with 4096 levels per side and 2^22 orders, where the most seen was 3694 levels and 1 636 266 live orders. Those come
+from the first 128 MiB of two days' files, which end at 09:32:30 and 07:10:27: a whole day can need more, and has not
+been measured.
 
 **Every order's fate.** A decision's `RISK_REJECT` that found no ring credit is not written; the next committed entry
 of any kind has `overflow_before`. Host orders are decided in send order, and an accepted order's `ORDER_SENT` or
@@ -179,9 +210,18 @@ written into a text file the C++ test plays and compares.
   another order than the sends, two rejects lost (one settled by a later send, one by reconcile), `MBOX_SPACE`
   answering 0, a few, then 16, and a reconcile while a cancel drains. Every decision, entry and counter comes from
   the models; the test compares the events, the gateway's counts and the snapshot's counters.
+- `firmware/tb/common/book_vectors.py` writes the order book's scenario (`book.vec`): days of two booked locates with 3
+  levels per side and 10 orders on a 16-entry ring, with every message type, integrity error, kind of loss and full
+  capacity. The events of every entry and a summary (a digest of all levels, one of the best levels, the counters and
+  marks) at least every 32 entries come from the book model (`firmware/tb/model/book.py`).
+- `firmware/tb/common/book_real.py` does the same for a whole real range (`just itch-real`): the entries go into a
+  binary file beside the script, which `ReplayDevice` streams (over 1 GiB a source), with a summary every 65 536
+  entries.
+- `firmware/tb/common/itch_vectors.py` writes `tests/unit/itch_sample.vec`, the hand-written messages `hft::itch` is
+  tested on; the file is in the repository.
 - `firmware/tb/common/cosim_vectors.py` writes the smoke test's scenario (`smoke.vec`): a configuration the driver
   loads into `HFT_Core`, packets through the whole core, two host orders through `OrderGateway` (one the risk model
-  rejects, one it accepts), and every expected ring entry, TX frame, order event and counter.
+  rejects, one it accepts), and every expected ring entry, TX frame, order event, book event and counter.
 - A configuration travels as `cfg` lines (`firmware/tb/common/cfg_vectors.py` writes them, `read_config` reads
   them); a sample with a different value in every field checks the two against each other.
 
@@ -196,7 +236,8 @@ reference. The recipes write the files before each run, so they never go stale.
 | `just cpp` | Unit, replay, features and no-exceptions tests (Release, `$HFT_BUILD_DIR/cpp`); arguments go to ctest, e.g. `just cpp -R Driver` |
 | `just cpp-san` | The same plus the sanitizer test, with ASan, UBSan (no recovery) and `_GLIBCXX_ASSERTIONS` on every target (Debug, `$HFT_BUILD_DIR/cpp-san`) |
 | `just cosim` | `HFT_COSIM=ON`: every test above and the smoke test on two seeds; clang-tidy on the co-simulation files (`$HFT_BUILD_DIR/cosim`) |
-| `just bench` | The benchmarks in Release (`$HFT_BUILD_DIR/bench`), the results also in `results.json`; fails if a benchmark's own check failed. Arguments go to the benchmark, e.g. `just bench --benchmark_filter=PollEmpty` or `--benchmark_filter=BM_Send` |
+| `just bench` | The benchmarks in Release (`$HFT_BUILD_DIR/bench`), the results also in `results.json`; fails if a benchmark's own check failed. Arguments go to the benchmark, e.g. `just bench --benchmark_filter=PollEmpty` or `--benchmark_filter=BM_Book` |
+| `just itch-real` | The models and the book on real Nasdaq data: builds `hft_book_real` in Release (`$HFT_BUILD_DIR/cpp-real`) and compares it with the book model on each range (downloads the data; about 10 minutes) |
 | `just lint` | clang-format and clang-tidy on the other C++ files (with the RTL and Python gates) |
 | `just fmt` | clang-format in place |
 

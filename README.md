@@ -38,7 +38,7 @@ for the RTL rules.
 | `firmware/constraints/` | Netlist-driven CDC constraints (`cdc.tcl`) |
 | `firmware/lint/` | Verilator waivers and Verible format flags |
 | `scripts/` | Bootstrap, setup and doctor scripts; `gen_csr.sh` (PeakRDL) |
-| `software/` | C++ host side ([`software/README.md`](software/README.md)): the host library `libhft` (`lib/`, `include/hft/`: the `hft::Device` interface, typed CSR access, the driver, the event ring consumer, the order gateway), generated headers (`include/gen/`: CSR map, ring descriptors), the test devices (`devices/`: `ReplayDevice`, the Verilator `SimDevice`, `MockDevice`, their shared vector reader), the GoogleTest suites (`tests/`) and the benchmarks (`bench/`) |
+| `software/` | C++ host side ([`software/README.md`](software/README.md)): the host library `libhft` (`lib/`, `include/hft/`: the `hft::Device` interface, typed CSR access, the driver, the event ring consumer, the ITCH messages and the order book, the order gateway), generated headers (`include/gen/`: CSR map, ring descriptors), the test devices (`devices/`: `ReplayDevice`, the Verilator `SimDevice`, `MockDevice`, their shared vector reader), the GoogleTest suites (`tests/`) and the benchmarks (`bench/`) |
 
 ## Stack
 
@@ -252,6 +252,20 @@ F9 closes the RTL round; the C++ host side comes next.
     again.
   - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (1023 tests, 2 long ones,
     `just cpp-san` and `just cosim` with 203 and 202 C++ tests).
+- **C4, order book:** `hft::itch` and `hft::Book` in `libhft` ([`software/`](software/README.md#the-host-library)).
+  - Every ITCH entry of the ring as a typed message, and from them the order book of the booked symbols: sorted price
+    levels, an `order_ref` table, all memory taken at the start. Each entry gives the levels it changed and the new
+    best price. After a loss, a contradicting message or a full capacity the book says so until the next trading day
+    or a reset.
+  - Tested against a Python book model: on a replay scenario with every message type, integrity error and kind of
+    loss, in the co-simulation, where one loop feeds the order gateway and the book from `HFT_Core`'s ring, and on
+    both real Nasdaq ranges (below). Its capacities were measured on those ranges, not on a whole day.
+  - `just bench` also measures the book: a mix of messages like the real ranges' takes about 220 to 255 ns per
+    message on the Pi 5 and 150 to 190 ns on WSL.
+  - 68 mutants in the phase's gate, each caught by its gate; C3's (40), C2's (33), C1's (28) and C0's lint gate (7)
+    pass again.
+  - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (1108 tests, 2 long ones,
+    `just cpp-san` and `just cosim` with 257 and 256 C++ tests).
 
 ## Latency
 
@@ -288,6 +302,9 @@ never cached or uploaded.
   shares never exceed what is left. The order checks go through the same normalized fields the RTL is compared
   against. The messages, packed into MoldUDP64 packets, come out of the Mold model unchanged. The counts per type
   are pinned in the manifest.
+- **Order book** (`just itch-real`, every push): `hft::Book` takes every message of each range, through the event
+  ring's consumer, with every symbol booked. Its levels, orders, best prices and counters equal the Python book
+  model's after every 65 536 messages and at the end, with no unknown order and no integrity error.
 - **RTL** (`just itch-real-rtl`, the manual `itch-real-rtl` workflow, once per phase): `itch_decoder` takes every
   message of each range at line rate in its real packets, with the symbol filter on and the host subscribing to
   symbols as their Stock Directory messages pass; every result and event is checked against the model. The system
