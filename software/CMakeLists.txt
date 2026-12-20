@@ -1,6 +1,7 @@
 # C++ host side (audit/17 §2, audit/19 S1). One project; each directory lists its own sources:
 #   include/          published interfaces (hft/) and generated headers (gen/), as the hft_headers target
 #   lib/              libhft (target hft): the host library, no exceptions (audit/20)
+#   apps/             the strategies and their parts (target hft_apps), by libhft's rules (audit/24)
 #   devices/mock/     MockDevice: hft::Device as a GoogleMock mock, for the library's tests
 #   devices/vectors/  the vector file reader the test devices share
 #   devices/replay/   ReplayDevice: a scenario from the Python models played into the ring, no simulator
@@ -66,6 +67,7 @@ set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)
 add_subdirectory(${HFT_BENCHMARK_DIR} ${CMAKE_BINARY_DIR}/benchmark EXCLUDE_FROM_ALL)
 
 add_subdirectory(lib)
+add_subdirectory(apps)
 add_subdirectory(devices/mock)
 add_subdirectory(devices/vectors)
 add_subdirectory(devices/replay)

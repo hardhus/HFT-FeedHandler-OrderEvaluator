@@ -29,6 +29,7 @@ C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Goo
 | `include/hft/features.hpp` | Every C++23 feature the code uses, checked by its feature-test macro: a compiler or library without one stops with the feature's name. A new feature is added here before its first use |
 | `include/gen/` | Generated, never edited: the CSR map (`hft_csr.h`, from `firmware/rdl/`) and the ring entry layout (`event_desc.h`); `just gen` writes them, `just gen-check` checks them |
 | `lib/` | `libhft` (`hft`): the host library, without exceptions (a test compiles each file with `-fno-exceptions`) |
+| `apps/` | The strategies and their parts (`hft_apps`), by the same rules: no exceptions, nothing allocated |
 | `devices/vectors/` | The vector file reader the test devices share, `read_config` for the `cfg` lines, the order gateway's lines (`order_lines`) and the book's (`book_lines`) (`hft_vectors`) |
 | `devices/mock/` | `hft::MockDevice`: `hft::Device` in GoogleMock, for the driver's error paths (`hft_mock`) |
 | `devices/replay/` | `hft::ReplayDevice`: a scenario played into the ring, no simulator (`hft_replay`) |

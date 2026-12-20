@@ -53,7 +53,7 @@ Checks: >
   -readability-trailing-comma
 WarningsAsErrors: '*'
 # This project's headers; the generated ones (include/gen/) and third-party code are not checked.
-HeaderFilterRegex: 'software/(devices|include/hft|tests)/'
+HeaderFilterRegex: 'software/(apps|devices|include/hft|tests)/'
 CheckOptions:
   readability-implicit-bool-conversion.AllowPointerConditions: true
   misc-include-cleaner.IgnoreHeaders: 'gtest/.*;gmock/.*;benchmark/.*'
