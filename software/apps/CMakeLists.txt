@@ -1,6 +1,6 @@
 # The strategies (audit/24): a library of their parts, as libhft is (no exceptions, nothing allocated); no main.
-add_library(hft_apps STATIC threshold_taker.cpp trading_state.cpp exposure.hpp order_rules.hpp run_state.hpp threshold_taker.hpp
-            trading_state.hpp)
+add_library(hft_apps STATIC imbalance.cpp threshold_taker.cpp trading_state.cpp exposure.hpp imbalance.hpp
+            order_rules.hpp run_state.hpp threshold_taker.hpp trading_state.hpp)
 target_include_directories(hft_apps PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(hft_apps PUBLIC hft)
 target_compile_options(hft_apps PRIVATE ${HFT_WARNINGS})
