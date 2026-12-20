@@ -8,12 +8,18 @@ from model.order import Source, decode_ouch, ip_checksum_ok, unwrap_soupbin
 
 COMMANDS = {"memory": 2, "cfg": None, "load": 1, "host": None, "csr_r": 3, "poll": 3, "tx_ready": 1, "rx": (1, 2),
             "idle": 1, "snapshot": 0, "drain": 2, "expect_ring": None, "expect_tx": 1, "expect_order": 16,
-            "expect_gateway": 3, "book": 3, "expect_event": 7, "expect_summary": 12, "end": 0}  # fmt: skip
-HOST = {"open": 1, "send": 7}
+            "expect_gateway": 3, "book": 3, "expect_event": 7, "expect_summary": 12, "symbol": 2, "taker": 5,
+            "imbalance": 6, "expect_state": 2, "expect_taker": 6, "expect_imbalance": 13, "end": 0}  # fmt: skip
+HOST = {"open": 1, "send": 7, "loop": 0}
 
 
 def parsed() -> list[tuple[str, list[str]]]:
     return [(ln.split()[0], ln.split()[1:]) for ln in cv.scenario().lines]
+
+
+def last_drain() -> list[str]:
+    """The drain after every entry and frame (each part waits for its own before the next)."""
+    return [args for cmd, args in parsed() if cmd == "drain"][-1]
 
 
 def test_every_line_is_a_known_command():
@@ -32,8 +38,7 @@ def test_every_line_is_a_known_command():
 
 def test_ring_entries_decode_and_masks_are_the_timestamps():
     entries = [args for cmd, args in parsed() if cmd == "expect_ring"]
-    drain = next(args for cmd, args in parsed() if cmd == "drain")
-    assert int(drain[0], 16) == len(entries) > 0
+    assert int(last_drain()[0], 16) == len(entries) > 0
     kinds = []
     for idx, (hexed, *masks) in enumerate(entries):
         e = bytes.fromhex(hexed)
@@ -51,20 +56,21 @@ def test_ring_entries_decode_and_masks_are_the_timestamps():
         if Kind(d["kind"]) == Kind.ORDER_SENT:
             want = ["tx_ts"] if d["source"] == Source.HOST else ["sof_ts", "tx_ts"]
             assert [m.split("@")[0] for m in masks] == want, d
-    assert kinds.count(Kind.ORDER_SENT) == 2 and Kind.ITCH_RAW in kinds and Kind.ITCH in kinds
+    assert kinds.count(Kind.ORDER_SENT) == 5 and Kind.ITCH_RAW in kinds and Kind.ITCH in kinds
     assert kinds.count(Kind.RISK_REJECT) == 1
 
 
 def test_tx_frames_pass_the_exchange_model():
     frames = [bytes.fromhex(args[0]) for cmd, args in parsed() if cmd == "expect_tx"]
-    drain = next(args for cmd, args in parsed() if cmd == "drain")
-    assert int(drain[1], 16) == len(frames) == 2
+    assert int(last_drain()[1], 16) == len(frames) == 5
     ex = Exchange(cv.TXC.template, cv.USERREF)
     got = [ex.receive(f) for f in frames]
     assert all(ip_checksum_ok(f[14:34]) for f in frames)
-    assert [o.user_ref for o in got] == [1, 2]
+    assert [o.user_ref for o in got] == [1, 2, 3, 4, 5]
     assert [decode_ouch(unwrap_soupbin(f[42:])) for f in frames] == got
     assert got[1].clordid == cv.MBOX.clordid == b"C30000000001  ", "the host order keeps the gateway's ClOrdID"
+    assert got[4].clordid == b"C30000000002  ", "the imbalance strategy's order: the gateway's next OrderId"
+    assert got[2].clordid[:2] == got[3].clordid[:2] == b"HW", "the rearmed rule's two orders are the core's"
 
 
 def test_host_orders_go_through_the_gateway_and_each_entry_gives_its_event():
@@ -74,12 +80,13 @@ def test_host_orders_go_through_the_gateway_and_each_entry_gives_its_event():
     cmds = [cmd for cmd, _ in lines]
     assert cmds[cmds.index("load") + 1] == "host"
     hosts = [args for cmd, args in lines if cmd == "host"]
-    assert hosts[0] == ["open", cv.PREFIX.hex()]
-    assert [(h[0], int(h[4], 16), int(h[7], 16)) for h in hosts[1:]] == [("send", cv.OTHER, 0), ("send", cv.LOC, 1)]
+    assert hosts[0] == ["open", cv.PREFIX.hex()] and hosts[-1] == ["loop"]
+    assert [(h[0], int(h[4], 16), int(h[7], 16)) for h in hosts[1:-1]] == [("send", cv.OTHER, 0), ("send", cv.LOC, 1)]
     entries = [bytes.fromhex(args[0]) for cmd, args in lines if cmd == "expect_ring"]
     events = [args for cmd, args in lines if cmd == "expect_order"]
-    want = [(cv.SENT, Source.RULE, 0, 1, 0), (cv.REJECTED, Source.HOST, 0, 0, 4), (cv.SENT, Source.HOST, 1, 2, 0)]
-    assert [(int(e[1], 16), int(e[2], 16), int(e[4], 16), int(e[5], 16), int(e[6], 16)) for e in events] == want
+    want = [(cv.SENT, Source.RULE, 0, 0, 1, 0), (cv.REJECTED, Source.HOST, 0, 0, 0, 4), (cv.SENT, Source.HOST, 0, 1, 2, 0),
+            (cv.SENT, Source.RULE, 3, 0, 3, 0), (cv.SENT, Source.RULE, 3, 0, 4, 0), (cv.SENT, Source.HOST, 0, 2, 5, 0)]  # fmt: skip
+    assert [tuple(int(e[k], 16) for k in (1, 2, 3, 4, 5, 6)) for e in events] == want
     for e in events:
         d = decode(entries[int(e[0], 16)])
         assert Kind(d["kind"]) == (Kind.ORDER_SENT if int(e[1], 16) == cv.SENT else Kind.RISK_REJECT)
@@ -88,12 +95,14 @@ def test_host_orders_go_through_the_gateway_and_each_entry_gives_its_event():
         )
         assert d["cfg_epoch"] == int(e[9], 16) and int(e[8], 16) == 0
     gateway = next(args for cmd, args in lines if cmd == "expect_gateway")
-    assert [int(x, 16) for x in gateway] == [2, 2, 0]
+    assert [int(x, 16) for x in gateway] == [5, 5, 0]
 
 
 def test_the_book_takes_every_entry_with_the_gateway():
-    """audit/23 S7: the book of LOC opens with the gateway, before the first entry; its events come from the two Add
-    Orders of LOC (the level and the top), none from the order entries; its summary follows the last entry."""
+    """audit/23 S7: the book of LOC opens with the gateway, before the first entry; its events come from the Add
+    Orders of LOC, none from the order entries or the new day that empties it (audit/24 S8); its summary follows the
+    last entry. The first two Adds (one bid level) give the level and the top each; then the offer at 9 950 (level,
+    top), the one at 10 000 behind it (level only) and the bid at 9 900 (level, top)."""
     lines = parsed()
     cmds = [cmd for cmd, _ in lines]
     assert cmds.index("book") < cmds.index("rx") and cmds.index("book") == cmds.index("host") + 1
@@ -101,25 +110,55 @@ def test_the_book_takes_every_entry_with_the_gateway():
     entries = [decode(bytes.fromhex(args[0])) for cmd, args in lines if cmd == "expect_ring"]
     adds = [i for i, d in enumerate(entries) if d["kind"] == Kind.ITCH and d["msg_type"] == ord("A")]
     events = [args for cmd, args in lines if cmd == "expect_event"]
-    assert len(adds) == 2 and [(int(e[0], 16), e[1]) for e in events] == [(i, k) for i in adds for k in "LT"]
+    kinds = ["LT", "LT", "LT", "L", "LT"]
+    assert len(adds) == 5 and [(int(e[0], 16), e[1]) for e in events] == [
+        (i, k) for i, ks in zip(adds, kinds, strict=True) for k in ks
+    ]
     assert all(int(e[2], 16) == cv.LOC for e in events)
     summary = [args for cmd, args in lines if cmd == "expect_summary"]
     assert len(summary) == 1 and int(summary[0][0], 16) == len(entries) - 1
-    assert int(summary[0][3], 16) == 2 and summary[0][1] == summary[0][2], "two orders on one level: it is the top"
+    assert (int(summary[0][3], 16), int(summary[0][4], 16)) == (3, 3), "the new day's three orders, each its level"
+    assert summary[0][1] != summary[0][2], "two of the three levels are tops: the digests differ"
     assert cmds[cmds.index("expect_summary") - 1] == "expect_event" and cmds[-2] == "csr_r"
 
 
 def test_counters_follow_the_scenario():
-    """The counters the models give, against hand counts of the scenario: 4 frames (one bad FCS), A and D accepted,
-    C a duplicate, B aborted; ITCH: A's two messages and D's first out, D's second filtered."""
-    want = {"STATS.RX_PKTS": 4, "STATS.DROP_FCS": 1, "FEED.MOLD_OK": 2, "FEED.MOLD_DUP": 1, "FEED.MOLD_ABORT": 1,
-            "ITCH.ITCH_OUT": 3, "ITCH.ITCH_FILTERED": 1, "RISK.ORDERS_SENT_HW": 1, "RISK.ORDERS_SENT_HOST": 1,
+    """The counters the models give, against hand counts of the scenario: 8 frames (one bad FCS), A, D and the hybrid
+    part's four accepted, C a duplicate, B aborted; ITCH: A's two messages, D's first, the new day's four and the three
+    Adds out, D's second filtered; hardware orders: rule 0 once, rule 3 twice; host: the smoke's and the strategy's."""
+    want = {"STATS.RX_PKTS": 8, "STATS.DROP_FCS": 1, "FEED.MOLD_OK": 6, "FEED.MOLD_DUP": 1, "FEED.MOLD_ABORT": 1,
+            "ITCH.ITCH_OUT": 10, "ITCH.ITCH_FILTERED": 1, "RISK.ORDERS_SENT_HW": 3, "RISK.ORDERS_SENT_HOST": 2,
             "RISK.RISK_REJECT_LOCATE": 1, "RISK.RISK_REJECT_KILL": 0}  # fmt: skip
     reads = {int(args[0], 16): int(args[1], 16) for cmd, args in parsed() if cmd == "csr_r"}
     for name, n in want.items():
         assert reads[addr(f"{name}.LO")] == n, name
-    assert reads[addr("RISK.BUDGET")] == cv.BUDGET - 2
+    assert reads[addr("RISK.BUDGET")] == cv.BUDGET - 5
     entries = sum(cmd == "expect_ring" for cmd, _ in parsed())
     assert reads[addr("RING.RING_COMMIT_ENTRIES.LO")] == entries == reads[addr("RING.PROD_IDX")]
     rx = [args for cmd, args in parsed() if cmd == "rx"]
     assert sum(args[1:] == ["bad_fcs"] for args in rx) == 1
+
+
+def test_the_hybrid_part():
+    """audit/24 S8: the loop starts after the smoke's entries are drained; each packet of the part waits for the host
+    (a drain after it); the rule's two orders are the two offers below the threshold (60 at 9 950, 40 at 10 000), the
+    strategy's buy is 50 at the best offer; at the end the taker holds its third arm and spent 100, the imbalance
+    strategy spent 50 on buys and waits for the exit threshold."""
+    lines = parsed()
+    cmds = [cmd for cmd, _ in lines]
+    loop = cmds.index("host", cmds.index("book") + 1)
+    while lines[loop][1] != ["loop"]:
+        loop = cmds.index("host", loop + 1)
+    assert cmds[loop - 4] == "drain" and cmds[loop - 3 : loop] == ["symbol", "taker", "imbalance"]
+    after = cmds[loop + 1 : cmds.index("drain", len(cmds) - cmds[::-1].index("rx"))]
+    assert after == ["rx", "drain"] * 3 + ["rx"]
+    entries = [decode(bytes.fromhex(args[0])) for cmd, args in lines if cmd == "expect_ring"]
+    rule3 = [(d["qty"], d["price"]) for d in entries if d["kind"] == Kind.ORDER_SENT and d["rule"] == cv.TAKER.slot]
+    assert rule3 == [(60, 9_950), (40, cv.TAKER.threshold)]
+    host = [d for d in entries if d["kind"] == Kind.ORDER_SENT and d["source"] == Source.HOST][-1]
+    assert (chr(host["side"]), host["qty"], host["price"]) == ("B", 50, 9_950)
+    state = {cmd: [int(x, 16) for x in args[1:]] for cmd, args in lines if cmd.startswith("expect_") and args[0] == "0"
+             and cmd in ("expect_state", "expect_taker", "expect_imbalance")}  # fmt: skip
+    assert state["expect_state"] == [0]
+    assert state["expect_taker"] == [0, 0, 1, cv.TAKER.qty, 100]
+    assert state["expect_imbalance"] == [0, 0, 0, 1, 0, 50, 0, 0, 0, 0, 0, 0]

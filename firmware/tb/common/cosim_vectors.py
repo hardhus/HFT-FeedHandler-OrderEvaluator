@@ -16,6 +16,15 @@ its events and its summary after the last entry are the book model's over the ex
 (book_vectors.take). The order entries leave it alone. The book's rules are S5's (the model's bytes); here the live
 chain feeds both consumers at once.
 
+The hybrid part (audit/24 S8) comes last: hft::apps::Loop takes the ring from then on, over the same driver, ring,
+gateway and book, with a threshold taker (rule slot 3, committed by Loop::start()) and an imbalance strategy on LOC.
+A new day opens LOC and the taker arms its rule; an offer below the threshold fires it, the ORDER_SENT comes, the
+taker arms it again, and a second offer fires it again: the arm command's effect in the RTL. Then a large bid makes
+the imbalance strategy buy through the mailbox. The host's commands and orders are model/host_loop.py's, the rule's
+firing model/strategy.py's; each packet is sent once the host has taken every entry before it (a drain), so the
+ring order does not depend on how fast it is. Its entries, events and frames are checked like the others, and at
+the end the trading state and both strategies (loop_vectors.py's expect_state, expect_taker, expect_imbalance).
+
 Timestamps (sof_ts, tx_ts, reject_ts) depend on the cycle and the models do not predict them: they are 0 in the
 expected entry and listed as masked fields on its line. The C++ test checks that each masked field is non-decreasing
 in ring order and lies between TS_SNAPSHOT of the first and the last snapshot; every other byte must be equal. A host
@@ -37,6 +46,13 @@ Format: one command per line, fields separated by spaces, numbers in hex without
   book <levels> <orders> <locate>
                                  hft::Book with these options; every ring entry read from then on goes through its
                                  on_entry() as well (after the gateway's)
+  symbol ..., taker ..., imbalance ...
+                                 the strategies' symbol (loop_vectors.py's format)
+  host loop                      hft::apps::Loop over the driver, ring, gateway, book and the symbol, then start();
+                                 from then on it takes every ring entry (its entry, order and book events are
+                                 checked as before)
+  expect_state ..., expect_taker ..., expect_imbalance ...
+                                 the symbol's state and strategies there (loop_vectors.py's format)
   expect_event ..., expect_summary ...
                                  the book's events in order, then its summary after the last entry
                                  (book_vectors.py's format)
@@ -58,16 +74,29 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from model.book import Book
+from model.book import Book, Side
 from model.csr import addr
 from model.desc_gen import FIELDS, Kind
+from model.host_loop import HostLoop, HostSymbol
+from model.host_strategy import (
+    Command,
+    Drop,
+    Fate,
+    HostOrder,
+    Imbalance,
+    ImbalanceConfig,
+    OrderEvent,
+    TakerConfig,
+    ThresholdTaker,
+    TradingState,
+)
 from model.itch import Bitmap, Event, ItchClass, Outcome, encode
 from model.mold import FeedState, MoldStatus
 from model.net import RxReason, ip_int
 from model.order import OrderReq, Source, TxConfig, TxPort, template
 from model.ring import RingOrder, RingPacket, expect_entries, stamp
 from model.risk import Limits, Reason, Risk
-from model.strategy import PriceMode, PriceOp, QtyMode, Rule, make_order
+from model.strategy import PriceMode, PriceOp, QtyMode, Rule, Strategy, make_order
 
 from common.book_vectors import ring_messages, summary_line, take
 from common.cfg_vectors import OrderPath, cfg_lines
@@ -96,6 +125,9 @@ MBOX = MboxOrder(side=ord("S"), qty=250, price=1_234_500, locate=LOC, stock=b"AA
                  clordid=clordid(1))  # fmt: skip
 TS_FIELDS = ("sof_ts", "tx_ts", "reject_ts")
 BOOK_LEVELS, BOOK_ORDERS = 4, 16  # the book of LOC (audit/23 S7)
+STOCK = b"AAPL    "
+TAKER = TakerConfig(LOC, STOCK, slot=3, threshold=10_000, min_shares=10, qty=100, max_buy=1000)
+IMBALANCE = ImbalanceConfig(LOC, STOCK, qty=50, enter=800, exit=200, max_spread=200, max_buy=1000, inventory=0)
 
 
 def core_risk() -> Risk:
@@ -119,6 +151,7 @@ class Vectors:
     state: FeedState = field(default_factory=FeedState)  # moldudp64_rx's feed state in the model
     count: Counter[str] = field(default_factory=Counter)  # snapshot counters, from the models
     next_id: int = 0  # the gateway's next OrderId
+    hybrid_state: list[str] = field(default_factory=list)  # the strategies at the end (expect_* lines)
 
     def rx(self, seq: int, msgs: list[bytes], bad_fcs: bool = False) -> list[tuple[int, Event]]:
         """One feed frame through the chain models (net, mold, ITCH): counters, and for an accepted packet its ring
@@ -202,6 +235,8 @@ def scenario() -> Vectors:
     # Two host orders through the gateway: the reject first (see the top).
     assert v.host_send(REJECTED_ORDER) == Reason.LOCATE
     assert v.host_send(MBOX) == Reason.NONE
+    v.lines.append(f"drain {len(expect_entries(v.items).entries):x} {len(v.frames):x}")
+    hybrid(v)
 
     exp = expect_entries(v.items)
     assert not (exp.drop_pkts or exp.drop_orders)
@@ -214,6 +249,7 @@ def scenario() -> Vectors:
         v.lines.append(f"expect_tx {f.hex()}")
     v.lines += order_events(v.items)
     v.lines += book_lines(v.items, exp.entries)
+    v.lines += v.hybrid_state
     sent = [i for i in v.items if isinstance(i, RingOrder) and i.reason == Reason.NONE]
     # What the orders spent is what risk_check took from the budget (no KILL or TX_OFF reject here, B17).
     v.lines.append(f"expect_gateway {BUDGET - v.risk.budget:x} {max(i.user_ref for i in sent):x} 0")
@@ -231,6 +267,98 @@ def scenario() -> Vectors:
     v.r(addr("RING.RING_DONE_IDX"), len(exp.entries))
     v.lines.append("end")
     return v
+
+
+class Hybrid:
+    """The host model of the hybrid part: it takes the ring items from where hft::apps::Loop starts."""
+
+    def __init__(self, v: Vectors) -> None:
+        self.v = v
+        self.book = Book({LOC}, BOOK_LEVELS, BOOK_ORDERS)
+        for item in v.items:  # what the book took before the loop (the same Book object in C++)
+            if isinstance(item, RingPacket):
+                for seq, ev in item.msgs:
+                    self.book.on_message(seq, ev)
+        self.taken = len(v.items)
+        self.engine = Strategy()
+        self.engine.commit(TAKER.slot, TAKER.rule())
+        self.symbol = HostSymbol(TradingState(LOC, STOCK), ThresholdTaker(TAKER), Imbalance(IMBALANCE))
+        self.loop = HostLoop(self.book, [self.symbol], self.command, self.send)
+        self.commands: list[Command] = []
+
+    def command(self, slot: int, c: Command) -> None:
+        self.commands.append(c)
+        (self.engine.arm if c == Command.ARM else self.engine.disarm)(1 << slot)
+
+    def send(self, o: HostOrder) -> int:
+        oid, v = self.v.next_id, self.v
+        v.next_id += 1
+        v.decide(OrderReq(Source.HOST, o.side, o.qty, o.price, o.locate, o.stock, o.tif, clordid=clordid(oid),
+                          epoch=EPOCH))  # fmt: skip
+        return oid
+
+    def packet(self, seq: int, msgs: list[bytes]) -> None:
+        """The packet through the chain and the rules (its orders decided at its end), then the host takes every
+        item it has not, its own orders' included, and the file waits for that (drain)."""
+        v = self.v
+        for s, ev in v.rx(seq, msgs):
+            self.engine.message(ev, s, 0, EPOCH)  # sof_ts: masked in the entry
+        for req in self.engine.packet(True):
+            assert v.decide(req) == Reason.NONE
+        while self.taken < len(v.items):
+            item = v.items[self.taken]
+            self.taken += 1
+            if isinstance(item, RingPacket):
+                for s, ev in item.msgs:
+                    self.loop.on_entry(s, ev=ev)
+                continue
+            req = item.req
+            fate = Fate.SENT if item.reason == Reason.NONE else Fate.REJECTED
+            oid = int(req.clordid[len(PREFIX) : len(PREFIX) + 10].decode(), 36) if req.source == Source.HOST else 0
+            self.loop.on_entry(0, orders=[OrderEvent(fate, req.source, req.rule, oid, item.reason, req.qty)])
+        v.lines.append(f"drain {len(expect_entries(v.items).entries):x} {len(v.frames):x}")
+
+    def state(self) -> list[str]:
+        s, t, m = self.symbol.state, self.symbol.taker, self.symbol.imbalance
+        assert t is not None and m is not None
+        b, a = m.exposure[Side.BID], m.exposure[Side.ASK]
+        nums = lambda *xs: " ".join(f"{int(x):x}" for x in xs)  # noqa: E731
+        return [f"expect_state 0 {nums(s.closed())}",
+                f"expect_taker 0 {nums(t.run, t.stopped_by, t.holds, t.exposure.held, t.exposure.spent)}",
+                "expect_imbalance 0 " + nums(m.run, m.stopped_by, m.ready[Side.BID], m.ready[Side.ASK], b.held,
+                                             b.spent, a.held, a.spent, m.pending is not None,
+                                             *(m.drops[d] for d in Drop))]  # fmt: skip
+
+
+def hybrid(v: Vectors) -> Hybrid:
+    """The hybrid part (see the top); its expectations go at the end of the file."""
+    h = Hybrid(v)
+    t, i = TAKER, IMBALANCE
+    v.lines += [f"symbol {LOC:x} {STOCK.hex()}",
+                f"taker {t.slot:x} {t.threshold:x} {t.min_shares:x} {t.qty:x} {t.max_buy:x}",
+                f"imbalance {i.qty:x} {i.enter:x} {i.exit:x} {i.max_spread:x} {i.max_buy:x} {i.inventory:x}",
+                "host loop"]  # fmt: skip
+
+    def offer(ref: int, side: str, shares: int, price: int) -> bytes:
+        return encode("A", locate=LOC, order_ref=ref, side=side, shares=shares, stock=STOCK, price=price)
+
+    hw = lambda: sum(isinstance(x, RingOrder) and x.req.source == Source.RULE for x in v.items)  # noqa: E731
+    before = hw()
+    # E: a new day lists and opens LOC; the taker arms its rule.
+    h.packet(104, [encode("S", event_code="O"), encode("R", locate=LOC, stock=STOCK),
+                   encode("H", locate=LOC, stock=STOCK, trading_state="T"), encode("S", event_code="Q")])  # fmt: skip
+    assert h.commands == [Command.ARM] and h.symbol.state.is_open()
+    # F, G: two offers below the threshold, each fires the rule: the second only because the taker armed it again.
+    h.packet(108, [offer(20, "S", 60, 9_950)])
+    assert hw() == before + 1 and h.commands == [Command.ARM] * 2
+    h.packet(109, [offer(21, "S", 40, TAKER.threshold)])
+    assert hw() == before + 2 and h.commands == [Command.ARM] * 3
+    # H: a large bid; the imbalance strategy buys the best offer through the mailbox.
+    n = v.next_id
+    h.packet(110, [offer(22, "B", 900, 9_900)])
+    assert v.next_id == n + 1 and h.symbol.imbalance.pending is None
+    v.hybrid_state = h.state()
+    return h
 
 
 def book_lines(items: list[RingPacket | RingOrder], entries: list[bytes]) -> list[str]:

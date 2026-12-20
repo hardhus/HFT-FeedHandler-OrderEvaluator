@@ -81,16 +81,20 @@ Result<bool> Loop::step() {
 }
 
 Result<void> Loop::take(const Entry& entry) {
+  orders_ = {};
+  book_events_ = {};
   for (Symbol& s : symbols_) {
     if (auto r = s.state.on_entry(entry); !r) return r;
   }
   const auto orders = gateway_->on_entry(entry);
   if (!orders) return std::unexpected(orders.error());
+  orders_ = *orders;
   if (auto r = give(*orders); !r) return r;
   const auto changes = book_->on_entry(entry);
   if (!changes && changes.error().code != Error::Code::kBookCapacity) {
     return std::unexpected(changes.error());
   }
+  if (changes) book_events_ = *changes;
   for (Symbol& s : symbols_) {
     if (auto r = update(s); !r) return r;
     if (!s.imbalance || !changes || !top_changed(*changes, s.state.locate())) continue;

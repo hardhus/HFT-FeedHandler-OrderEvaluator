@@ -81,6 +81,13 @@ class Loop {
 
   [[nodiscard]] const std::optional<Error>& error() const { return error_; }  // the permanent one
 
+  // What the last step() that took an entry saw, for an owner that logs or checks it: the entry,
+  // the gateway's events of it and the book's (none on a capacity error). Valid until the next
+  // step(); after an error, whatever the step reached.
+  [[nodiscard]] const Entry& entry() const { return entry_; }
+  [[nodiscard]] std::span<const OrderEvent> orders() const { return orders_; }
+  [[nodiscard]] std::span<const book::Event> book_events() const { return book_events_; }
+
  private:
   Loop(Driver& driver, EventRing& ring, OrderGateway& gateway, Book& book,
        std::span<Symbol> symbols)
@@ -100,6 +107,8 @@ class Loop {
   std::span<Symbol> symbols_;
   std::optional<Error> error_;
   Entry entry_;
+  std::span<const OrderEvent> orders_;
+  std::span<const book::Event> book_events_;
 };
 
 }  // namespace hft::apps

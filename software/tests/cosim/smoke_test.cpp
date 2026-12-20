@@ -14,6 +14,12 @@
 // hft::Book takes every entry in the same loop, after the gateway, as a strategy's consumer does
 // (audit/23 S7): its events and its summary after the last entry must be the file's.
 //
+// From the `host loop` line on (audit/24 S8) hft::apps::Loop takes the entries instead, over the
+// same driver, ring, gateway and book, with the file's symbol and strategies; its arm commands and
+// mailbox orders go to the RTL. The entry, the gateway's and the book's events of each step are
+// checked as before (Loop::entry(), orders(), book_events()), and the symbol's state and
+// strategies at their expect_* lines.
+//
 // Masked fields (timestamps) are checked for order instead: each one non-decreasing in ring order
 // and between TS_SNAPSHOT of the first and the last snapshot. Every other byte must be equal. After
 // the drain the test runs on and checks that no further entry or frame appears.
@@ -31,6 +37,7 @@
 #include <map>
 #include <optional>
 #include <print>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -47,6 +54,8 @@
 #include "hft/error.hpp"
 #include "hft/event_ring.hpp"
 #include "hft/order_gateway.hpp"
+#include "loop.hpp"
+#include "loop_lines.hpp"
 #include "order_lines.hpp"
 #include "sim_device.hpp"
 #include "vectors.hpp"
@@ -170,6 +179,13 @@ class Runner {
       auto g = hft::OrderGateway::create(*dev_, {.prefix = prefix});
       if (!g) fail("OrderGateway: " + hft::to_string(g.error()));
       gw_.emplace(std::move(*g));
+    } else if (verb == "loop") {
+      if (loop_ || !gw_ || !book_ || !ring_) fail("host loop needs one ring, gateway and book");
+      symbols_ = hft::vectors::symbols_of(strategy_lines_);
+      auto l = hft::apps::Loop::create(*driver_, *ring_, *gw_, *book_, symbols_);
+      if (!l) fail("Loop: " + hft::to_string(l.error()));
+      loop_.emplace(*l);
+      if (const auto r = loop_->start(); !r) fail("Loop::start: " + hft::to_string(r.error()));
     } else if (verb == "send") {
       if (!gw_) fail("a send before host open");
       const auto r = gw_->send(hft::vectors::order_at(w, 2));
@@ -200,10 +216,37 @@ class Runner {
       want_events_.push_back(hft::vectors::expected_event(w));
     } else if (w[0] == "expect_gateway") {
       gateway_want_ = {num(w.at(1)), num(w.at(2)), num(w.at(3))};
+    } else if (w[0] == "symbol" || w[0] == "taker" || w[0] == "imbalance") {
+      if (loop_) fail("a strategy's line after host loop");
+      strategy_lines_.push_back({.number = 0, .words = w});
+    } else if (w[0] == "expect_state" || w[0] == "expect_taker" || w[0] == "expect_imbalance") {
+      expect_strategy(w);
     } else {
       return false;
     }
     return true;
+  }
+
+  // The symbol's state or one of its strategies, against the file's.
+  void expect_strategy(const std::vector<std::string>& w) {
+    if (!loop_) fail(w[0] + " before host loop");
+    const hft::apps::Symbol& s = symbols_.at(num(w.at(1)));
+    const hft::vectors::Numbers want = hft::vectors::numbers(w, 2);
+    hft::vectors::Numbers got;
+    if (w[0] == "expect_state") {
+      got = {std::to_underlying(s.state.closed())};
+    } else if (w[0] == "expect_taker" && s.taker) {
+      got = hft::vectors::state_of(*s.taker);
+    } else if (w[0] == "expect_imbalance" && s.imbalance) {
+      got = hft::vectors::state_of(*s.imbalance);
+    } else {
+      fail(w[0] + ": the symbol has no such strategy");
+    }
+    if (got != want) {
+      std::string g;
+      for (const uint64_t x : got) g += std::format(" {:x}", x);
+      fail(w[0] + ": got" + g);
+    }
   }
 
   void expect_tx(const Bytes& want) {
@@ -249,13 +292,23 @@ class Runner {
   // The next entry, through EventRing, to the gateway and then the book, as one consumer loop; a
   // broken check fails the test.
   bool poll_entry() {
-    if (!ring_) fail("a ring entry before the load");
     hft::Entry e;
-    const hft::Result<bool> r = ring_->poll(e);
-    if (!r) fail("EventRing: " + hft::to_string(r.error()));
-    if (!*r) return false;
-    if (gw_) to_gateway(*gw_, e);
-    if (book_) to_book(*book_, e);
+    if (loop_) {
+      hft::apps::Loop& loop = *loop_;
+      const hft::Result<bool> r = loop.step();
+      if (!r) fail("Loop: " + hft::to_string(r.error()));
+      if (!*r) return false;
+      e = loop.entry();
+      record_orders(e, loop.orders());
+      record_book(e, loop.book_events());
+    } else {
+      if (!ring_) fail("a ring entry before the load");
+      const hft::Result<bool> r = ring_->poll(e);
+      if (!r) fail("EventRing: " + hft::to_string(r.error()));
+      if (!*r) return false;
+      if (gw_) to_gateway(*gw_, e);
+      if (book_) to_book(*book_, e);
+    }
     Bytes b(e.bytes().size());
     std::ranges::transform(e.bytes(), b.begin(),
                            [](std::byte x) { return std::to_integer<uint8_t>(x); });
@@ -321,7 +374,11 @@ class Runner {
   void to_gateway(hft::OrderGateway& gw, const hft::Entry& e) {
     const auto events = gw.on_entry(e);
     if (!events) fail("on_entry: " + hft::to_string(events.error()));
-    for (hft::OrderEvent ev : *events) {
+    record_orders(e, *events);
+  }
+
+  void record_orders(const hft::Entry& e, std::span<const hft::OrderEvent> events) {
+    for (hft::OrderEvent ev : events) {
       ev.ts = 0;  // the entry's masked timestamp
       got_events_.push_back(hft::vectors::event_line(e.ring_idx(), ev));
       if (ev.fate == hft::OrderFate::kSent)
@@ -334,7 +391,11 @@ class Runner {
   void to_book(hft::Book& book, const hft::Entry& e) {
     const auto events = book.on_entry(e);
     if (!events) fail("Book: " + hft::to_string(events.error()));
-    for (const hft::book::Event& ev : *events) {
+    record_book(e, *events);
+  }
+
+  void record_book(const hft::Entry& e, std::span<const hft::book::Event> events) {
+    for (const hft::book::Event& ev : events) {
       got_book_.push_back(hft::vectors::book_event_line(e.ring_idx(), ev));
     }
   }
@@ -359,6 +420,9 @@ class Runner {
   std::optional<hft::EventRing> ring_;
   std::optional<hft::OrderGateway> gw_;
   std::optional<hft::Book> book_;
+  std::vector<hft::vectors::Line> strategy_lines_;  // symbol, taker, imbalance
+  std::vector<hft::apps::Symbol> symbols_;          // outlives loop_ (declared before it)
+  std::optional<hft::apps::Loop> loop_;
   struct BookWant {
     hft::vectors::BookOptions options;
     std::vector<std::string> lines;  // expect_event and expect_summary, in order
