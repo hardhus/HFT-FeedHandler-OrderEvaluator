@@ -36,7 +36,7 @@ C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Goo
 | `devices/sim/` | `hft::SimDevice`: `HFT_Core` under Verilator (`hft_sim`; only with `HFT_COSIM=ON`) |
 | `tests/unit/` | GoogleTest unit tests: the reader, ReplayDevice, the CSR layer, the configuration, the driver (on MockDevice), the ring consumer, the order gateway, the ITCH messages, the order table and the book |
 | `tests/replay/` | Tests on the scenarios `replay_vectors.py`, `driver_vectors.py`, `ring_vectors.py`, `order_vectors.py`, `book_vectors.py` and `loop_vectors.py` write, played by ReplayDevice |
-| `tests/real/` | `hft_book_real`: the book on a real Nasdaq range (built always, run only by `just itch-real`) |
+| `tests/real/` | `hft_book_real` and `hft_loop_real`: the book and the strategies' loop on a real Nasdaq range (built always, run only by `just itch-real`) |
 | `tests/features/` | `features.hpp` compiled with each feature taken away, one below the version the code needs and at exactly it |
 | `tests/san/` | The sanitizer build's own test: ASan, UBSan and libstdc++'s assertions each stop their kind of bug |
 | `tests/cosim/` | The co-simulation smoke test on `SimDevice` (only with `HFT_COSIM=ON`) |
@@ -238,7 +238,7 @@ reference. The recipes write the files before each run, so they never go stale.
 | `just cpp-san` | The same plus the sanitizer test, with ASan, UBSan (no recovery) and `_GLIBCXX_ASSERTIONS` on every target (Debug, `$HFT_BUILD_DIR/cpp-san`) |
 | `just cosim` | `HFT_COSIM=ON`: every test above and the smoke test on two seeds; clang-tidy on the co-simulation files (`$HFT_BUILD_DIR/cosim`) |
 | `just bench` | The benchmarks in Release (`$HFT_BUILD_DIR/bench`), the results also in `results.json`; fails if a benchmark's own check failed. Arguments go to the benchmark, e.g. `just bench --benchmark_filter=PollEmpty` or `--benchmark_filter=BM_Book` |
-| `just itch-real` | The models and the book on real Nasdaq data: builds `hft_book_real` in Release (`$HFT_BUILD_DIR/cpp-real`) and compares it with the book model on each range (downloads the data; about 10 minutes) |
+| `just itch-real` | The models, the book and the strategies' loop on real Nasdaq data: builds `hft_book_real` and `hft_loop_real` in Release (`$HFT_BUILD_DIR/cpp-real`) and compares them with their models on each range (downloads the data; about 12 minutes) |
 | `just lint` | clang-format and clang-tidy on the other C++ files (with the RTL and Python gates) |
 | `just fmt` | clang-format in place |
 

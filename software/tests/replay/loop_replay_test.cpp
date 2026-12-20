@@ -22,7 +22,6 @@
 #include <vector>
 
 #include "config_reader.hpp"
-#include "exposure.hpp"
 #include "hft/book.hpp"
 #include "hft/config.hpp"
 #include "hft/csr.hpp"
@@ -33,18 +32,20 @@
 #include "hft/order_gateway.hpp"
 #include "imbalance.hpp"
 #include "loop.hpp"
+#include "loop_lines.hpp"
 #include "replay_device.hpp"
 #include "replay_script.hpp"
-#include "threshold_taker.hpp"
 #include "trading_state.hpp"
 #include "vectors.hpp"
 
 namespace hft::apps {
 namespace {
 
-using book::Side;
 using Words = std::vector<std::string>;
-using Numbers = std::vector<uint64_t>;
+using vectors::Numbers;
+using vectors::numbers;
+using vectors::state_of;
+using vectors::symbols_of;
 
 std::string slurp(const std::string& name) {
   const std::string path = std::string(HFT_LOOP_VECTORS) + "/" + name + ".vec";
@@ -72,12 +73,6 @@ T must(Result<T> r) {
   return *std::move(r);
 }
 
-Numbers numbers(const Words& words, std::size_t i) {
-  Numbers out;
-  for (; i < words.size(); ++i) out.push_back(vectors::parse_hex(words[i]));
-  return out;
-}
-
 Error::Code code_of(const std::string& name) {
   static const std::map<std::string, Error::Code> kCodes{
       {"kRingKind", Error::Code::kRingKind},
@@ -85,64 +80,6 @@ Error::Code code_of(const std::string& name) {
       {"kUnknownOrder", Error::Code::kUnknownOrder},
       {"kStrategyOrder", Error::Code::kStrategyOrder}};
   return kCodes.at(name);
-}
-
-// The `symbol` lines and their strategies.
-std::vector<Symbol> symbols_of(const std::vector<vectors::Line>& lines) {
-  std::vector<Symbol> out;
-  for (const auto& l : lines) {
-    const std::string& command = l.words.at(0);
-    if (command == "symbol") {
-      const auto bytes = vectors::parse_bytes(l.words.at(2));
-      itch::Stock stock{};
-      if (bytes.size() != stock.size()) throw vectors::Error("a stock is 8 bytes");
-      std::ranges::copy(bytes, stock.begin());
-      const auto locate = static_cast<uint16_t>(vectors::parse_hex(l.words.at(1)));
-      out.push_back(
-          {.state = TradingState(locate, stock), .taker = std::nullopt, .imbalance = std::nullopt});
-    } else if (command == "taker") {
-      const Numbers n = numbers(l.words, 1);
-      out.back().taker = must(ThresholdTaker::create({.locate = out.back().state.locate(),
-                                                      .slot = static_cast<uint8_t>(n.at(0)),
-                                                      .threshold = static_cast<uint32_t>(n.at(1)),
-                                                      .min_shares = static_cast<uint32_t>(n.at(2)),
-                                                      .qty = static_cast<uint32_t>(n.at(3)),
-                                                      .max_buy = n.at(4)}));
-    } else if (command == "imbalance") {
-      const Numbers n = numbers(l.words, 1);
-      out.back().imbalance = must(Imbalance::create({.locate = out.back().state.locate(),
-                                                     .stock = out.back().state.stock(),
-                                                     .qty = static_cast<uint32_t>(n.at(0)),
-                                                     .enter = static_cast<uint32_t>(n.at(1)),
-                                                     .exit = static_cast<uint32_t>(n.at(2)),
-                                                     .max_spread = static_cast<uint32_t>(n.at(3)),
-                                                     .max_buy = n.at(4),
-                                                     .inventory = n.at(5)}));
-    }
-  }
-  return out;
-}
-
-Numbers state_of(const ThresholdTaker& t) {
-  return {std::to_underlying(t.state().run()), std::to_underlying(t.state().stopped_by()),
-          t.holds(), t.exposure().held(), t.exposure().spent()};
-}
-
-Numbers state_of(const Imbalance& s) {
-  const Exposure& buys = s.exposure(Side::kBid);
-  const Exposure& sells = s.exposure(Side::kAsk);
-  return {std::to_underlying(s.state().run()),
-          std::to_underlying(s.state().stopped_by()),
-          uint64_t{s.ready(Side::kBid)},
-          uint64_t{s.ready(Side::kAsk)},
-          buys.held(),
-          buys.spent(),
-          sells.held(),
-          sells.spent(),
-          uint64_t{s.pending()},
-          s.drops(Imbalance::Drop::kPending),
-          s.drops(Imbalance::Drop::kNoRoom),
-          s.drops(Imbalance::Drop::kGateway)};
 }
 
 // The first line of a command.

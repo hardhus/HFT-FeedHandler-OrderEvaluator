@@ -159,8 +159,9 @@ test-one NAME *ARGS:
 
 # Real-data model check (audit/12 S11): download the manifest's Nasdaq ranges into build/itch-real
 # (firmware/tb/data/itch_real.toml, SHA-256 checked; the data never enters the repo) and check the
-# ITCH and Mold models on them, and the order book against its model (audit/23 S6: hft_book_real, built here in
-# Release under $HFT_BUILD_DIR/cpp-real, plays each range; about 10 minutes)
+# ITCH and Mold models on them, the order book against its model (audit/23 S6: hft_book_real) and the strategies'
+# loop against its model (audit/24 S7: hft_loop_real); both built here in Release under $HFT_BUILD_DIR/cpp-real,
+# each plays every range; about 12 minutes
 [positional-arguments]
 [script("bash")]
 [unix]
@@ -168,8 +169,8 @@ itch-real *ARGS:
     set -euo pipefail
     out="$HFT_BUILD_DIR/cpp-real"
     cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_SANITIZE=OFF -DHFT_COSIM=OFF
-    cmake --build "$out/cmake" -j "$(nproc)" --target hft_book_real
-    HFT_BOOK_REAL="$out/cmake/tests/real/hft_book_real" \
+    cmake --build "$out/cmake" -j "$(nproc)" --target hft_book_real hft_loop_real
+    HFT_BOOK_REAL="$out/cmake/tests/real/hft_book_real" HFT_LOOP_REAL="$out/cmake/tests/real/hft_loop_real" \
       uv run pytest -n auto --dist loadgroup -m real --junitxml=build/itch-real-results.xml -o junit_logging=system-out \
       firmware/tb/real "$@"
 
