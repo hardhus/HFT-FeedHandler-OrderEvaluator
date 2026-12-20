@@ -28,6 +28,10 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     test module lists in RUNTIME_PARAMS (settings passed via env such as the clock
     ratio, which do not change the build). Two workers therefore never compile the
     same build directory at the same time.
+
+    The group is part of the test id, which must be the same on every worker: a
+    parameter whose repr holds a memory address (a lambda, a plain object) is refused
+    here, in every run, not only where several workers compare their ids.
     """
     for item in items:
         if not isinstance(item, pytest.Function) or item.get_closest_marker("xdist_group"):
@@ -37,6 +41,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         runtime = set(getattr(item.module, "RUNTIME_PARAMS", ()))
         params = item.callspec.params
         build_params = ",".join(f"{k}={v}" for k, v in sorted(params.items()) if k not in runtime)
+        if " at 0x" in build_params:
+            raise pytest.UsageError(f"{item.nodeid}: a parameter's repr holds a memory address: {build_params}")
         item.add_marker(pytest.mark.xdist_group(f"{item.module.__name__}::{item.originalname}[{build_params}]"))
 
 

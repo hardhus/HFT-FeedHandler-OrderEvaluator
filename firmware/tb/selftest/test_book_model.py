@@ -397,12 +397,12 @@ def test_first_reason_is_kept():
     r.done()
 
 
-@pytest.mark.parametrize("mark,want", [
-    (lambda b: b.on_overflow(7), (Reason.OVERFLOW, 7)), (lambda b: b.restart(), (Reason.RESTART, None)),
+@pytest.mark.parametrize("mark,args,want", [
+    ("on_overflow", (7,), (Reason.OVERFLOW, 7)), ("restart", (), (Reason.RESTART, None)),
 ])  # fmt: skip
-def test_loss_markers(mark, want):
+def test_loss_markers(mark, args, want):
     r = Run()
-    mark(r.book)
+    getattr(r.book, mark)(*args)
     assert r.book.unreliable == want
 
 
