@@ -80,7 +80,7 @@ The layers, from the device up (the order book and the order gateway stand side 
   throws nothing and makes no virtual call but the `CONS_IDX` write; the polling loop calls `Device::poll_hook()`,
   not `poll()`.
 - **`hft::itch`**: `decode()` gives the message of an ITCH or ITCH_RAW entry as one typed value per TotalView-ITCH
-  5.0 message. The ORDER and TRADE classes come with the fields the core normalized; of the raw messages S, R and H
+  5.0 message. The ORDER and TRADE classes come with the fields the core normalized; of the raw messages S, R, H and h
   are decoded here (big-endian, `std::byteswap`) and every other one is `Other`: its class, length and first 64
   bytes. Values are passed as they are. An entry whose kind, class and type do not go together is `kItchEntry`.
 - **`hft::Book`**: the order book of the booked locates. `on_entry()` takes every ring entry, of every kind, in ring

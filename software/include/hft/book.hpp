@@ -244,7 +244,7 @@ class Book {
   Result<void> on(const itch::OrderDelete& m, uint32_t at);
   Result<void> on(const itch::OrderReplace& m, uint32_t at);
   template <class M>
-  Result<void> on(const M& /*m*/, uint32_t /*at*/) {  // P, Q, B, R, H: the book is not theirs
+  Result<void> on(const M& /*m*/, uint32_t /*at*/) {  // P, Q, B, R, H, h: not the book's
     return {};
   }
   // M4: an ORDER message of a locate that is not booked is counted and dropped; true: dropped.

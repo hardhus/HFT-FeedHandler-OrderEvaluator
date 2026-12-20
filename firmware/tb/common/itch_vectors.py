@@ -30,7 +30,7 @@ SOF_TS, EPOCH = 0x1111, 3
 MESSAGE = {
     "A": "AddOrder", "F": "AddOrder", "E": "OrderExecuted", "C": "OrderExecutedWithPrice", "X": "OrderCancel",
     "D": "OrderDelete", "U": "OrderReplace", "P": "Trade", "Q": "CrossTrade", "B": "BrokenTrade", "S": "SystemEvent",
-    "R": "StockDirectory", "H": "TradingAction",
+    "R": "StockDirectory", "H": "TradingAction", "h": "OperationalHalt",
 }  # fmt: skip
 HEADER = ("locate", "tracking", "timestamp")
 ZXZZT, ZXZZT_HEX = b"ZXZZT   ", "5a585a5a54202020"
@@ -118,6 +118,8 @@ def sample() -> list[str]:
         (raw("S", ItchClass.ADMIN, 13), Kind.ITCH_RAW, ItchClass.ADMIN, "S"),  # a decoded type, the wrong length
         (raw("R", ItchClass.ADMIN, 38), Kind.ITCH_RAW, ItchClass.ADMIN, "R"),
         (raw("H", ItchClass.ADMIN, 26), Kind.ITCH_RAW, ItchClass.ADMIN, "H"),
+        (raw("h", ItchClass.ADMIN, 20), Kind.ITCH_RAW, ItchClass.ADMIN, "h"),
+        (raw("h", ItchClass.ADMIN, 22), Kind.ITCH_RAW, ItchClass.ADMIN, "h"),
         (desc_gen.encode(Kind.GAP, seq=seq, first_seq=seq + 2, gap=2), Kind.GAP, 0, ""),  # not a message
         (desc_gen.encode(Kind.EOS, seq=seq), Kind.EOS, 0, ""),
     ]

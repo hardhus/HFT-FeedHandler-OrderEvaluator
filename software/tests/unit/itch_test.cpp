@@ -63,11 +63,11 @@ struct Lister {
 };
 
 const char* name_of(const Message& m) {
-  static constexpr std::array kNames{"AddOrder",    "OrderExecuted",  "OrderExecutedWithPrice",
-                                     "OrderCancel", "OrderDelete",    "OrderReplace",
-                                     "Trade",       "CrossTrade",     "BrokenTrade",
-                                     "SystemEvent", "StockDirectory", "TradingAction",
-                                     "Other"};
+  static constexpr std::array kNames{"AddOrder",        "OrderExecuted",  "OrderExecutedWithPrice",
+                                     "OrderCancel",     "OrderDelete",    "OrderReplace",
+                                     "Trade",           "CrossTrade",     "BrokenTrade",
+                                     "SystemEvent",     "StockDirectory", "TradingAction",
+                                     "OperationalHalt", "Other"};
   static_assert(kNames.size() == std::variant_size_v<Message>);
   return kNames.at(m.index());
 }
@@ -117,6 +117,8 @@ Fields fields_of(const Message& m) {
         } else if constexpr (std::is_same_v<T, TradingAction>) {
           f("stock", v.stock), f("trading_state", v.trading_state), f("reserved", v.reserved);
           f("reason", v.reason);
+        } else if constexpr (std::is_same_v<T, OperationalHalt>) {
+          f("stock", v.stock), f("market_code", v.market_code), f("halt_action", v.halt_action);
         } else {
           static_assert(std::is_same_v<T, Other>);
           f("cls", std::to_underlying(v.cls)), f("len", v.len);
@@ -170,7 +172,7 @@ TEST(Itch, EveryMessageOfTheSample) {
 
 TEST(Itch, EntriesTheCoreNeverWrites) {
   const auto lines = sample("itch_error");
-  ASSERT_EQ(lines.size(), 12U);
+  ASSERT_EQ(lines.size(), 14U);
   for (const auto& l : lines) {
     SCOPED_TRACE(std::format("line {}", l.number));
     const Entry e = entry_of(l.words.at(1));

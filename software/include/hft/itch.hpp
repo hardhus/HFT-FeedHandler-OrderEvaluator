@@ -4,11 +4,12 @@
 // ITCH entries (ORDER and TRADE classes: A F E C X D U P Q B) carry the message's fields already
 // decoded and normalized by the core (core README "Normalized fields"); decode() puts them under
 // their specification names. ITCH_RAW entries carry the message's bytes, big-endian: S (System
-// Event), R (Stock Directory) and H (Stock Trading Action) are decoded here (std::byteswap); every
-// other raw message (ADMIN Y L V W K J h, AUCTION I N O, UNKNOWN and MALFORMED) comes as Other: its
-// class, length and first 64 bytes. A raw entry splits the message in two (bytes 0..37 in
-// raw_lo, 38..63 in raw_hi, around ctrl0): raw_bytes() joins them, and every raw field is read from
-// that copy, so a field across the split (R's byte 38, Inverse Indicator) needs no special case.
+// Event), R (Stock Directory), H (Stock Trading Action) and h (Operational Halt) are decoded here
+// (std::byteswap); every other raw message (ADMIN Y L V W K J, AUCTION I N O, UNKNOWN and
+// MALFORMED) comes as Other: its class, length and first 64 bytes. A raw entry splits the message
+// in two (bytes 0..37 in raw_lo, 38..63 in raw_hi, around ctrl0): raw_bytes() joins them, and every
+// raw field is read from that copy, so a field across the split (R's byte 38, Inverse Indicator)
+// needs no special case.
 //
 // Field values are passed as they are: the core checks only the length (core README "Classes and
 // the pass rule"); what a value means is its user's business (the book checks what it uses,
@@ -172,6 +173,16 @@ struct TradingAction {  // H
   friend bool operator==(const TradingAction&, const TradingAction&) = default;
 };
 
+// A halt of one market center only (specification 1.2.8), apart from TradingAction's: neither lifts
+// the other.
+struct OperationalHalt {  // h
+  Header header;
+  Stock stock{};
+  char market_code = 0;  // 'Q' Nasdaq, 'B' BX, 'X' PSX
+  char halt_action = 0;  // 'H' halted, 'T' lifted
+  friend bool operator==(const OperationalHalt&, const OperationalHalt&) = default;
+};
+
 // Any other raw message. The header is read from the bytes when the message holds one (11 bytes or
 // more; otherwise all 0 but seq and type).
 struct Other {
@@ -184,7 +195,7 @@ struct Other {
 
 using Message = std::variant<AddOrder, OrderExecuted, OrderExecutedWithPrice, OrderCancel,
                              OrderDelete, OrderReplace, Trade, CrossTrade, BrokenTrade, SystemEvent,
-                             StockDirectory, TradingAction, Other>;
+                             StockDirectory, TradingAction, OperationalHalt, Other>;
 
 // The message bytes of a raw entry, joined (N1).
 inline RawBytes raw_bytes(const desc::ItchRawEntry& e) {
@@ -299,6 +310,7 @@ inline Result<Message> decode_itch(const Entry& entry) {
 inline constexpr uint8_t kLenS = 12;
 inline constexpr uint8_t kLenR = 39;
 inline constexpr uint8_t kLenH = 25;
+inline constexpr uint8_t kLenOperationalHalt = 21;
 
 inline Result<Message> decode_raw(const Entry& entry) {
   const auto e = entry.as<desc::ItchRawEntry>();
@@ -340,6 +352,12 @@ inline Result<Message> decode_raw(const Entry& entry) {
                            .trading_state = ch(b[19]),
                            .reserved = ch(b[20]),
                            .reason = alpha<4>(b, 21)};
+    case 'h':
+      if (e.len != kLenOperationalHalt) break;
+      return OperationalHalt{.header = h,
+                             .stock = alpha<8>(b, 11),
+                             .market_code = ch(b[19]),
+                             .halt_action = ch(b[20])};
     default:
       return other;
   }
@@ -350,8 +368,8 @@ inline Result<Message> decode_raw(const Entry& entry) {
 
 // The message of an ITCH or ITCH_RAW entry. kItchEntry (addr = ring_idx, value = kind << 16 |
 // itch_class << 8 | type) for another kind, or a class and type that do not go together (an ITCH
-// entry of a type or class it cannot carry, a raw entry of class ORDER or TRADE, an S, R or H of
-// another length): the core broke the entry format.
+// entry of a type or class it cannot carry, a raw entry of class ORDER or TRADE, an S, R, H or h
+// of another length): the core broke the entry format.
 inline Result<Message> decode(const Entry& entry) {
   switch (entry.kind()) {
     case desc::Kind::ITCH:
