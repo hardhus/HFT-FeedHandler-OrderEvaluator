@@ -4,7 +4,12 @@
 // through hft::EventRing into the book, entry by entry. Every summary (the M7 digest, counts,
 // counters, marks) must be the model's; the run stops at the first one that is not and names the
 // range of entries it lies in. Any error from the book fails the run (the model saw none on the
-// same data). The last lines give the run's figures, peak RSS among them (audit/23 §2.11).
+// same data). The last lines give the run's figures, peak RSS among them (audit/23 §2.11), and
+// the book's own cost (audit/23 S8-b): the entries are copied out of the ring in batches of 256
+// (32 KiB, within L1) and only the on_entry() loop over a batch is timed; a batch ends early at an
+// entry with a summary, which is checked outside the time. A batch over 1 ms (about 10 times the
+// slowest real one) means the thread was descheduled; the figure without those batches is printed
+// too, with their count, so a busy host does not hide a difference.
 //
 // Not a ctest: its data exists only under `just itch-real` (firmware/tb/real/test_book_real.py
 // runs it). Usage: hft_book_real <script>
@@ -19,8 +24,10 @@
 #include <fstream>
 #include <map>
 #include <print>
+#include <span>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "book_lines.hpp"
 #include "hft/book.hpp"
@@ -35,6 +42,7 @@ namespace {
 using hft::replay::Error;
 
 constexpr unsigned kPace = 1U << 12;  // entries per poll_hook call: the device fills the ring
+constexpr std::size_t kBatch = 256;   // entries per timed on_entry() loop
 
 // The process's peak resident set (VmHWM in /proc/self/status), in MiB; 0 if not there.
 uint64_t peak_rss_mib() {
@@ -90,6 +98,10 @@ class Summaries {
  public:
   explicit Summaries(const Plan& p) : plan_(&p), next_(p.want.begin()) {}
 
+  [[nodiscard]] bool due(uint32_t idx) const {
+    return next_ != plan_->want.end() && next_->first == idx;
+  }
+
   void after(uint32_t idx, const hft::Book& book) {
     if (next_ == plan_->want.end() || next_->first != idx) return;
     const std::string got = hft::vectors::book_summary_line(idx, book, plan_->book.locates);
@@ -109,6 +121,40 @@ class Summaries {
   uint64_t first_ = 0;  // the first entry after the last summary that matched
 };
 
+// The book's own time: on_entry() over each batch, two clock reads per batch.
+class Timed {
+ public:
+  void feed(hft::Book& book, std::span<const hft::Entry> batch) {
+    const auto t0 = std::chrono::steady_clock::now();
+    for (const hft::Entry& e : batch) {
+      if (const auto ev = book.on_entry(e); !ev) {
+        throw Error(std::format("entry {}: {}", e.ring_idx(), to_string(ev.error())));
+      }
+    }
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    seconds_ += s;
+    if (s > kDescheduled) {
+      slow_seconds_ += s;
+      slow_entries_ += batch.size();
+      ++slow_;
+    }
+  }
+  [[nodiscard]] std::string figures(uint64_t total) const {
+    return std::format(
+        "the book alone: {:.1f} ns per entry (on_entry() in batches of {}); {:.1f} ns without the "
+        "{} batches over 1 ms",
+        seconds_ * 1e9 / static_cast<double>(total), kBatch,
+        (seconds_ - slow_seconds_) * 1e9 / static_cast<double>(total - slow_entries_), slow_);
+  }
+
+ private:
+  static constexpr double kDescheduled = 1e-3;  // seconds
+  double seconds_ = 0;
+  double slow_seconds_ = 0;
+  uint64_t slow_entries_ = 0;
+  uint64_t slow_ = 0;
+};
+
 int run(const std::filesystem::path& path) {
   const auto t0 = std::chrono::steady_clock::now();
   const Plan plan = read_plan(path);
@@ -122,20 +168,24 @@ int run(const std::filesystem::path& path) {
   if (!ring) throw Error("EventRing::create: " + to_string(ring.error()));
 
   Summaries summaries(plan);
-  hft::Entry e;
+  Timed timed;
+  std::vector<hft::Entry> batch(kBatch);
+  std::size_t n = 0;
   uint64_t k = 0;
   while (k < plan.total) {
     dev.poll_hook();
     for (;;) {
-      const auto r = ring->poll(e);
+      const auto r = ring->poll(batch[n]);
       if (!r) throw Error("EventRing::poll: " + to_string(r.error()));
       if (!*r) break;
-      const uint32_t idx = e.ring_idx();  // k: stamped by ReplayDevice, checked by EventRing
-      if (const auto ev = book->on_entry(e); !ev) {
-        throw Error(std::format("entry {}: {}", idx, to_string(ev.error())));
-      }
-      summaries.after(idx, *book);
+      const uint32_t idx = batch[n].ring_idx();  // k: stamped by ReplayDevice, checked by EventRing
+      ++n;
       ++k;
+      if (n == kBatch || summaries.due(idx)) {
+        timed.feed(*book, std::span(batch).first(n));
+        n = 0;
+        summaries.after(idx, *book);
+      }
     }
   }
   dev.verify_done();  // every summary was reached: the last one is after the last entry
@@ -150,6 +200,7 @@ int run(const std::filesystem::path& path) {
       "{} orders; peak RSS {} MiB",
       sum.orders, sum.levels, sum.digest, plan.book.locates.size(), plan.book.levels,
       plan.book.orders, peak_rss_mib());
+  std::println("{}", timed.figures(plan.total));
   return 0;
 }
 
