@@ -55,6 +55,8 @@ class TradingState {
   void confirm_open();
 
   [[nodiscard]] Closed closed() const;
+  [[nodiscard]] uint16_t locate() const { return locate_; }
+  [[nodiscard]] const itch::Stock& stock() const { return stock_; }
   [[nodiscard]] bool is_open() const { return closed() == Closed::kOpen; }
 
  private:

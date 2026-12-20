@@ -72,6 +72,7 @@ class ThresholdTaker {
   // been sent and its entry erased: it counts as spent. Paused until resume().
   void after_reset();
 
+  [[nodiscard]] const ThresholdTakerConfig& config() const { return config_; }
   [[nodiscard]] const RunState& state() const { return state_; }
   [[nodiscard]] const Exposure& exposure() const { return exposure_; }
   [[nodiscard]] uint64_t holds() const { return holds_; }

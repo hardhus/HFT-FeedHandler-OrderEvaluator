@@ -70,6 +70,7 @@ class Imbalance {
   void pause() { state_.pause(); }
   void resume() { state_.resume(); }
 
+  [[nodiscard]] const ImbalanceConfig& config() const { return config_; }
   [[nodiscard]] const RunState& state() const { return state_; }
   // By the side of the order: kBid what it bought, kAsk what it sold.
   [[nodiscard]] const Exposure& exposure(book::Side side) const { return exposure_[at(side)]; }

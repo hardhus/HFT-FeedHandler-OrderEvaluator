@@ -107,10 +107,13 @@ class Reader {
       script_.expect_ring.push_back(entry(l.words[1]));
     } else if (c == "cfg" || c == "host" || c == "expect_order" || c == "expect_gateway" ||
                c == "book" || c == "reset" || c == "expect_event" || c == "expect_error" ||
-               c == "expect_summary") {
+               c == "expect_summary" || c == "loop" || c == "symbol" || c == "taker" ||
+               c == "imbalance" || c == "expect_state" || c == "expect_taker" ||
+               c == "expect_imbalance") {
       // The driver's configuration (vectors::read_config), the host's actions and the order
       // gateway's events (order_vectors.py), the book's options and what it gives
-      // (book_vectors.py): the tests read them; nothing for the device.
+      // (book_vectors.py), the strategies and their state (loop_vectors.py): the tests read them;
+      // nothing for the device.
     } else if (c == "end") {
       want_args(l, 0);
       ended_ = true;

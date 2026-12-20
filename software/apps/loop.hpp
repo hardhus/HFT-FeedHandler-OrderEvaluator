@@ -1,0 +1,105 @@
+// hft::apps::Loop (audit/24 §2.8): what the host does with each ring entry. It takes the entry from
+// the EventRing and gives it, in this order, to the trading state of every symbol, the order
+// gateway (its events to every strategy), the book, and then per symbol to the threshold taker and,
+// when the entry changed the best level of the symbol's locate, to the imbalance strategy. Their
+// commands go to the Driver and their orders to the gateway at once. The golden is
+// firmware/tb/model/host_loop.py.
+//
+// A permanent error (the ring's, the gateway's, a broken ITCH entry, an order no strategy could
+// have sent, a refused register command) sets the kill switch, pauses every strategy and is
+// returned by every later step() and resume(): the host cannot tell any more what it holds.
+// kBookCapacity is not one: the book marks itself unreliable, so the strategies on it stay silent,
+// and the threshold taker, which does not use the book, goes on.
+//
+// The owner: Driver::load(), create(), start(), then Device::poll_hook() and step() in a loop. It
+// looks at RESET_SEEN itself (slow path). After a reset: step() until it gives false,
+// after_reset(), Driver::load(), EventRing::restart(), add_budget(), resume(); the trading states
+// and the book stay marked as after any loss. Sequence numbers that go back without a Start of
+// Messages need Book::reset() and new TradingStates (their own headers say why).
+//
+// The parts outlive the loop, and only the loop gives them entries. Hot path (step()): no
+// allocation, no exception; the virtual calls are the register accesses.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+
+#include "hft/book.hpp"
+#include "hft/driver.hpp"
+#include "hft/error.hpp"
+#include "hft/event_ring.hpp"
+#include "hft/order_gateway.hpp"
+#include "imbalance.hpp"
+#include "threshold_taker.hpp"
+#include "trading_state.hpp"
+
+namespace hft::apps {
+
+// One locate and the strategies that trade it.
+struct Symbol {
+  TradingState state;
+  std::optional<ThresholdTaker> taker;
+  std::optional<Imbalance> imbalance;
+};
+
+class Loop {
+ public:
+  // kNoOrderPath without an order path in the Config. kStrategyConfig (addr: the field's place in
+  // the strategy's config, value: its value, for the stock the locate) for a strategy whose locate
+  // or stock is not its symbol's, an imbalance strategy whose locate is not booked, or a taker
+  // whose slot another one has.
+  static Result<Loop> create(Driver& driver, EventRing& ring, OrderGateway& gateway, Book& book,
+                             std::span<Symbol> symbols);
+
+  // Once, after the first load: every taker's rule to its slot, disarmed (N5).
+  Result<void> start();
+
+  // The next ring entry: true when one was taken, false when none is in memory yet.
+  Result<bool> step();
+
+  // kill = 1, then every strategy paused and the rules disarmed.
+  Result<void> stop();
+  // kill = 0, then every strategy that is not stopped goes on. The Driver's errors (kUserrefStale)
+  // leave them paused.
+  Result<void> resume();
+  // The operator's word that this symbol is open (TradingState::confirm_open()).
+  Result<void> confirm_open(std::size_t symbol);
+
+  // Settles every order whose fate the ring did not tell (OrderGateway::reconcile_begin()): pauses
+  // every strategy and leaves the core killed. The index step() must reach before reconcile_end(),
+  // which then frees what the takers still held; resume() goes on.
+  Result<uint32_t> reconcile_begin();
+  Result<void> reconcile_end();
+
+  // After a reset, with the ring read to its end, before Driver::load(): the orders whose fate the
+  // reset erased count as filled; every strategy is paused and the next UserRefNum set
+  // (OrderGateway::after_reset(), whose errors change nothing here).
+  Result<void> after_reset();
+
+  [[nodiscard]] const std::optional<Error>& error() const { return error_; }  // the permanent one
+
+ private:
+  Loop(Driver& driver, EventRing& ring, OrderGateway& gateway, Book& book,
+       std::span<Symbol> symbols)
+      : driver_(&driver), ring_(&ring), gateway_(&gateway), book_(&book), symbols_(symbols) {}
+
+  std::unexpected<Error> fail(const Error& error);
+  Result<void> take(const Entry& entry);
+  Result<void> give(std::span<const OrderEvent> events);
+  Result<void> update(Symbol& symbol);  // the taker's command, if any
+  Result<void> update_all();
+  Result<void> pause_all();
+
+  Driver* driver_;
+  EventRing* ring_;
+  OrderGateway* gateway_;
+  Book* book_;
+  std::span<Symbol> symbols_;
+  std::optional<Error> error_;
+  Entry entry_;
+};
+
+}  // namespace hft::apps

@@ -35,7 +35,7 @@ C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Goo
 | `devices/replay/` | `hft::ReplayDevice`: a scenario played into the ring, no simulator (`hft_replay`) |
 | `devices/sim/` | `hft::SimDevice`: `HFT_Core` under Verilator (`hft_sim`; only with `HFT_COSIM=ON`) |
 | `tests/unit/` | GoogleTest unit tests: the reader, ReplayDevice, the CSR layer, the configuration, the driver (on MockDevice), the ring consumer, the order gateway, the ITCH messages, the order table and the book |
-| `tests/replay/` | Tests on the scenarios `replay_vectors.py`, `driver_vectors.py`, `ring_vectors.py`, `order_vectors.py` and `book_vectors.py` write, played by ReplayDevice |
+| `tests/replay/` | Tests on the scenarios `replay_vectors.py`, `driver_vectors.py`, `ring_vectors.py`, `order_vectors.py`, `book_vectors.py` and `loop_vectors.py` write, played by ReplayDevice |
 | `tests/real/` | `hft_book_real`: the book on a real Nasdaq range (built always, run only by `just itch-real`) |
 | `tests/features/` | `features.hpp` compiled with each feature taken away, one below the version the code needs and at exactly it |
 | `tests/san/` | The sanitizer build's own test: ASan, UBSan and libstdc++'s assertions each stop their kind of bug |
