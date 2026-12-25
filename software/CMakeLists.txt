@@ -11,6 +11,7 @@
 #   tests/real/       hft_book_real: the book on real Nasdaq data (`just itch-real` runs it; not a ctest)
 #   tests/features/   include/hft/features.hpp stops the build for each missing feature
 #   tests/san/        the sanitizer build stops each kind of bug (HFT_SANITIZE only as a test)
+#   tests/hotpath/    the loop's hot path allocates nothing, makes no system call, takes no page fault (no sanitizer)
 #   tests/thread/     tests with several threads, and that ThreadSanitizer stops a race (HFT_TSAN only as a test)
 #   tests/cosim/      the co-simulation smoke test (HFT_COSIM only)
 #   bench/            benchmarks (Google Benchmark)
@@ -89,6 +90,10 @@ add_subdirectory(tests/real)
 add_subdirectory(tests/features)
 add_subdirectory(tests/san)
 add_subdirectory(tests/thread)
+# Sanitizers allocate and make system calls of their own.
+if(NOT HFT_SANITIZE AND NOT HFT_TSAN)
+  add_subdirectory(tests/hotpath)
+endif()
 add_subdirectory(bench)
 
 if(HFT_COSIM)
