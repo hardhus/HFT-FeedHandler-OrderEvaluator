@@ -75,7 +75,9 @@ Result<bool> EventRing::poll(Entry& out) {
   if ((ctrl0 & desc::kCtrlPhase) != want) return false;
   const uint8_t ctrl1 = load_acquire(entry[kCtrl1]);
   if ((ctrl1 & desc::kCtrlPhase) != want) return false;
-  // Both lines are in: the core writes this slot again only after CONS_IDX has passed it.
+  // Both lines are in, and the copy stays after the acquire loads
+  // (tests/thread/event_ring_test.cpp): the core writes this slot again only after CONS_IDX has
+  // passed it.
   std::memcpy(out.bytes_.data(), entry, desc::kEntryBytes);
   if (ctrl0 != ctrl1)
     return fail(Error::Code::kRingCtrlMismatch, (uint32_t{ctrl0} << 8U) | uint32_t{ctrl1});

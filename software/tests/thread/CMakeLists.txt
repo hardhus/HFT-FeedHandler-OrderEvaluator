@@ -3,7 +3,7 @@
 # race must stop the program (always built, so lint checks it).
 include(GoogleTest)
 
-add_executable(hft_thread_tests spsc_queue_test.cpp)
+add_executable(hft_thread_tests event_ring_test.cpp spsc_queue_test.cpp)
 target_link_libraries(hft_thread_tests PRIVATE hft GTest::gtest_main)
 target_compile_options(hft_thread_tests PRIVATE ${HFT_WARNINGS})
 gtest_discover_tests(hft_thread_tests DISCOVERY_MODE PRE_TEST)
