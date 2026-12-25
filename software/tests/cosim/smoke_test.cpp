@@ -68,8 +68,9 @@ using hft::vectors::parse_bytes;
 using hft::vectors::parse_hex;
 using hft::vectors::parse_mask;
 
-// The scenario's few entries do not reach N/4 of the ring (audit/21 S0): every second one.
-constexpr uint32_t kUpdateEvery = 2;
+// Not a divisor of the scenario's 16 entries: the ring's default, N/4 = 16, would leave the same
+// last CONS_IDX as 1, 2, 4 or 8. With 3 it is 15.
+constexpr uint32_t kUpdateEvery = 3;
 constexpr uint64_t kDrainCycles = 2'000'000;  // host cycles
 constexpr uint64_t kQuietCycles = 4'000;      // net cycles after the drain with nothing new allowed
 constexpr int kPollReads = 1'000;
