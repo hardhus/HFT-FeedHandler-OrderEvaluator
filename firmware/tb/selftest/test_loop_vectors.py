@@ -42,6 +42,15 @@ def test_the_day_reaches_every_case(scripts):
     assert w.book.unreliable and w.book.unreliable[0] == Reason.CAPACITY
 
 
+def test_the_scripts_log_every_kind_of_record(scripts):
+    """model/host_loop.py's kinds and the caller's own; the C++ test compares every record."""
+    kinds = {
+        "state", "fate", "run", "book", "arm", "disarm", "order", "noorder", "command", "failed", "error",
+    }  # fmt: skip
+    assert set().union(*(w.kinds for w in scripts.values())) == kinds
+    assert set(scripts["day"].kinds) == kinds - {"failed", "error"}
+
+
 def test_the_reset_has_orders_under_way(scripts):
     w = scripts["reset"]
     assert (Fate.LOST, Source.HOST, RiskReason.NONE) in w.fates

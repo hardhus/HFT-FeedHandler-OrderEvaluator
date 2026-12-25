@@ -26,12 +26,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "alloc_count.hpp"
 #include "hft/error.hpp"
+#include "log_record.hpp"
 #include "loop.hpp"
 #include "loop_host.hpp"
 #include "vectors.hpp"
@@ -85,13 +87,16 @@ std::vector<Action> actions_of(const std::vector<vectors::Line>& lines) {
 class Playback {
  public:
   explicit Playback(const std::string& name)
-      : host_(name, 16), loop_(replaying::must(host_.loop())), actions_(actions_of(host_.lines)) {}
+      : host_(name, 16),
+        loop_(replaying::must(host_.loop(log_.get()))),
+        actions_(actions_of(host_.lines)) {}
 
   // The whole script; false if an action did not go as the script says.
   [[nodiscard]] bool play() {
     return std::ranges::all_of(actions_, [this](const Action& a) { return act(a); });
   }
   void verify_done() { host_.dev.verify_done(); }
+  [[nodiscard]] bool dropped_records() const { return log_->pushed() > LogQueue::kSlots; }
 
  private:
   [[nodiscard]] bool act(const Action& a) {
@@ -132,6 +137,16 @@ class Playback {
     return true;
   }
 
+  // Room for kRoom records only and nobody reads it: the longer scripts find it full, so a dropped
+  // record is checked too.
+  static constexpr std::size_t kRoom = 100;
+  static std::unique_ptr<LogQueue> nearly_full() {
+    auto log = std::make_unique<LogQueue>();
+    for (std::size_t i = kRoom; i < LogQueue::kSlots; ++i) log->push({});
+    return log;
+  }
+
+  std::unique_ptr<LogQueue> log_ = nearly_full();
   Host host_;
   Loop loop_;
   std::vector<Action> actions_;
@@ -152,6 +167,7 @@ std::vector<std::string> scripts() {
 TEST(HotPath, CallsNoAllocator) {
   const auto names = scripts();
   ASSERT_GE(names.size(), 15U);
+  std::size_t dropped = 0;  // scripts that filled the log queue
   for (const auto& name : names) {
     Playback run(name);
     const uint64_t before = allocator_calls();
@@ -160,7 +176,10 @@ TEST(HotPath, CallsNoAllocator) {
     ASSERT_TRUE(played) << name;
     run.verify_done();
     EXPECT_EQ(calls, 0U) << name;
+    dropped += std::size_t{run.dropped_records()};
   }
+  EXPECT_GT(dropped, 0U);
+  EXPECT_LT(dropped, names.size());
 }
 
 TEST(HotPathChecks, EveryAllocatorCallCounts) {

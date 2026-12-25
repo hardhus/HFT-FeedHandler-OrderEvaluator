@@ -26,12 +26,18 @@ Format: replay_vectors.py's, and lines the device skips that the test plays in f
   expect_taker <symbol> <run> <stopped_by> <holds> <held> <spent>
   expect_imbalance <symbol> <run> <stopped_by> <ready to buy> <to sell> <held, spent of the buys> <of the sells>
                    <pending> <drops: pending order> <no room> <gateway>
+  expect_log <entries taken> <record>          the log records of the action before it, all of them, in order (the kinds
+                                               are model/host_loop.py's; and command <name> <value>, failed <name> <error>
+                                               <addr> <value>, error <error> <addr> <value>):
+    fate <fate> <source> <rule> <id> <reason> <qty>    noorder: not taken, <error> <addr> <value> for <id>
+    order <locate> <side> <qty> <price> <id>
 Usage: python firmware/tb/common/loop_vectors.py <out dir>   writes <out dir>/<script>.vec (firmware/tb on PYTHONPATH)
 """
 
 import random
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -125,6 +131,9 @@ class World(Scenario):
     committed: int = 0  # rules RULE_STATUS shows without an error
     names: set[str] = field(default_factory=set)  # what happened, for the selftest
     fates: Counter = field(default_factory=Counter)
+    records: list[str] = field(default_factory=list)  # the log, not written yet
+    kinds: Counter = field(default_factory=Counter)  # what was logged, for the selftest
+    given: dict[int, HostOrder] = field(default_factory=dict)  # every order the mailbox took
 
     def __post_init__(self) -> None:
         order = OrderPath(self.limits, TX, USERREF, self.start_budget, frozenset(STOCKS), {})
@@ -142,7 +151,7 @@ class World(Scenario):
             HostSymbol(TradingState(LOC2, STOCKS[LOC2]), None, Imbalance(IMBALANCE2)),
         ]
         self.book = Book(set(STOCKS), LEVELS, ORDERS)
-        self.loop = HostLoop(self.book, self.symbols, self.command, self.mailbox)
+        self.loop = HostLoop(self.book, self.symbols, self.command, self.mailbox, self.log)
         self.lines.append(f"loop {LEVELS:x} {ORDERS:x} {PREFIX.hex()}")
         for s in self.symbols:
             self.lines.append(f"symbol {s.state.locate:x} {s.state.stock.hex()}")
@@ -164,6 +173,28 @@ class World(Scenario):
         s = self.symbols[i].imbalance
         assert s is not None
         return s
+
+    # ---- the log ----
+    def log(self, kind: str, *f) -> None:
+        """One record of the host's log, at the entries taken so far."""
+        if kind == "fate":
+            (o,) = f
+            qty = self.given[o.order_id].qty if o.source == Source.HOST else o.qty
+            text = words(o.fate, o.source, o.rule, o.order_id, o.reason, qty)
+        elif kind == "order":
+            locate, o, oid = f
+            text = words(locate, o.side, o.qty, o.price)
+            kind, text = (
+                ("noorder", f"{text} kMailboxFull {MBOX_SPACE:x} 0") if oid is None else ("order", f"{text} {oid:x}")
+            )
+        else:
+            text = " ".join(x if isinstance(x, str) else f"{int(x):x}" for x in f)
+        self.kinds[kind] += 1
+        self.records.append(f"expect_log {self.index:x} {kind} {text}")
+
+    def flush_log(self) -> None:
+        self.lines += self.records
+        self.records.clear()
 
     # ---- the core ----
     def decide(self, req: OrderReq, want: Reason | None = None) -> None:
@@ -240,6 +271,7 @@ class World(Scenario):
             self.w(a, d)
         self.w(addr("TX.MBOX_SEND"), 1)
         self.pending.add(oid)
+        self.given[oid] = o
         self.names.add(f"order {chr(o.side)} {o.locate}")
         self.decide(OrderReq(Source.HOST, o.side, o.qty, o.price, o.locate, o.stock, o.tif, clordid=clordid(oid),
                              epoch=EPOCH))  # fmt: skip
@@ -300,6 +332,7 @@ class World(Scenario):
 
     # ---- the owner's calls ----
     def state(self) -> None:
+        self.flush_log()
         for i, s in enumerate(self.symbols):
             self.lines.append(f"expect_state {i:x} {words(s.state.closed())}")
             self.names.add(s.state.closed().name)
@@ -326,6 +359,7 @@ class World(Scenario):
 
     def start(self) -> None:
         self.lines.append("host start")
+        self.log("command", "start", 0)
         for s in self.symbols:
             if s.taker is None:
                 continue
@@ -344,12 +378,14 @@ class World(Scenario):
 
     def stop(self) -> None:
         self.lines.append("host stop")
+        self.log("command", "stop", 0)
         self.kill_core()
         self.loop.pause()
         self.state()
 
     def resume(self) -> None:
         self.lines.append("host resume")
+        self.log("command", "resume", 0)
         self.w(RISK_CTRL, 0)
         self.risk.set_kill(False, self.tx)
         self.loop.resume()
@@ -360,6 +396,7 @@ class World(Scenario):
 
     def confirm(self, i: int) -> None:
         self.lines.append(f"host confirm {i:x}")
+        self.log("command", "confirm_open", i)
         self.loop.confirm_open(i)
         self.state()
 
@@ -367,6 +404,7 @@ class World(Scenario):
         """Loop::reconcile_begin() (the gateway's steps as order_vectors.py's, without its waits), the ring read to the
         index, Loop::reconcile_end(); nothing the strategies count may differ from what left."""
         at = len(self.lines)
+        self.log("command", "reconcile_begin", 0)
         self.loop.pause()
         self.kill_core()
         ref = self.tx.user_ref_next
@@ -382,9 +420,11 @@ class World(Scenario):
         self.live(total)
         self.r(DONE_IDX, total)
         self.lines.insert(at, f"host reconcile_begin {total:x}")
+        self.flush_log()
         self.poll()
         assert self.index == total, "no order can be sent while the core is killed"
         self.lines.append("host reconcile_end")
+        self.log("command", "reconcile_end", 0)
         self.loop.reconciled(self._told(self.lose(self.next_id)))
         self.state()
         self.settled()
@@ -409,16 +449,30 @@ class World(Scenario):
         """The core is reset: what it had not written to the ring is gone."""
         assert not self.queued, "the host read the ring to its end"
         self.lines.append("host after_reset")
+        self.log("command", "after_reset", 0)
         self.loop.after_reset(self._told(self.lose(self.next_id, Fate.UNRESOLVED)))
         self.state()
 
-    def fatal(self, entry: bytes, code: str, value: int, at: int | None = None, taken: bool = True) -> None:
+    def fatal(
+        self,
+        entry: bytes,
+        code: str,
+        value: int,
+        at: int | None = None,
+        taken: bool = True,
+        before: Callable[[], None] = lambda: None,
+    ) -> None:
         """An entry the core never writes; taken: the ring took it, so a part after it found the error."""
-        self.lines.append(f"host fatal {code} {self.index if at is None else at:x} {value:x}")
+        at = self.index if at is None else at
+        self.lines.append(f"host fatal {code} {at:x} {value:x}")
         self.lines.append(f"ring {entry.hex()}")
         self.index += taken
+        before()  # what the parts before the one that found the error did
+        self.log("error", code, at, value)
         self.kill_core()
         self.loop.pause()
+        self.log("command", "resume", 0)  # the test tries it
+        self.log("failed", "resume", code, at, value)
         self.state()
 
     # ---- shorthands ----
@@ -450,6 +504,7 @@ class World(Scenario):
 
 
 def done(w: World) -> World:
+    assert not w.records, "every action ends with its log records written"
     w.within_limits()
     w.lines.append("end")
     return w
@@ -684,14 +739,20 @@ def fatal(part: str) -> World:
         broken = itch_vectors.with_byte(desc_gen.encode(Kind.EOS), 20, 0)  # no such kind
         w.fatal(broken, "kRingKind", 0, taken=False)
     elif part == "state":
-        w.symbols[0].state.on_loss()  # the first one looked at
-        w.fatal(itch_vectors.raw("S", ItchClass.ADMIN, 13), "kItchEntry", 2 << 16 | 2 << 8 | ord("S"))
+        state = w.symbols[0].state  # the first one looked at
+
+        def loss() -> None:
+            state.on_loss()
+            w.log("state", state.locate, state.closed())
+
+        w.fatal(itch_vectors.raw("S", ItchClass.ADMIN, 13), "kItchEntry", 2 << 16 | 2 << 8 | ord("S"), before=loss)
     elif part == "gateway":
         entry = desc_gen.encode(Kind.ORDER_SENT, source=2, qty=50, clordid=b"ZZ0000000000  ", **order)
         w.fatal(entry, "kUnknownOrder", 0xFFFF_FFFF)
     elif part == "taker":
         entry = desc_gen.encode(Kind.ORDER_SENT, source=1, rule=3, qty=101, clordid=b"HW3 000000009 ", **order)
-        w.fatal(entry, "kStrategyOrder", 101, at=3)
+        order_event = OrderEvent(Fate.SENT, Source.RULE, 3, qty=101)
+        w.fatal(entry, "kStrategyOrder", 101, at=3, before=lambda: w.log("fate", order_event))
     else:
         assert part == "book"
         entry = desc_gen.encode(Kind.ITCH, itch_class=int(ItchClass.ADMIN), msg_type=ord("A"), locate=LOC)

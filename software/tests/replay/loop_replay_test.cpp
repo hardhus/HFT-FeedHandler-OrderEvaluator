@@ -1,14 +1,18 @@
 // hft::apps::Loop on ReplayDevice (audit/24 S6): the closed-loop scripts
 // firmware/tb/common/loop_vectors.py writes, in which the core's models react to the host model's
 // arm commands and orders. The device takes exactly the model's register accesses, in order; after
-// every action the trading states and the strategies are compared with the model's. Each script is
-// played with the ring entries coming one by one and many at a time: the host's accesses must not
-// depend on it.
+// every action the log's records, the trading states and the strategies are compared with the
+// model's. Each script is played with the ring entries coming one by one and many at a time: the
+// host's accesses must not depend on it.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <format>
+#include <iterator>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -22,7 +26,9 @@
 #include "hft/driver.hpp"
 #include "hft/error.hpp"
 #include "hft/itch.hpp"
+#include "hft/order_gateway.hpp"
 #include "imbalance.hpp"
+#include "log_record.hpp"
 #include "loop.hpp"
 #include "loop_host.hpp"
 #include "loop_lines.hpp"
@@ -43,13 +49,15 @@ using vectors::state_of;
 
 class Player {
  public:
-  Player(const std::string& name, unsigned pace) : host_(name, pace), loop_(must(host_.loop())) {}
+  Player(const std::string& name, unsigned pace)
+      : host_(name, pace), loop_(must(host_.loop(log_.get()))) {}
 
   // The actions played.
   void run(std::size_t& actions) {
     for (const auto& l : host_.lines) {
       SCOPED_TRACE("line " + std::to_string(l.number));
       if (l.words.at(0) == "host") {
+        ASSERT_NO_FATAL_FAILURE(no_more_records());
         ASSERT_NO_FATAL_FAILURE(act(l.words));
         ++actions;
       } else if (l.words.at(0).starts_with("expect_")) {
@@ -57,6 +65,7 @@ class Player {
       }
     }
     host_.dev.verify_done();
+    ASSERT_NO_FATAL_FAILURE(no_more_records());
   }
 
  private:
@@ -99,6 +108,7 @@ class Player {
       host_.dev.poll_hook();
       const auto r = loop_.step();
       ASSERT_TRUE(r.has_value()) << to_string(r.error());
+      if (*r) std::ranges::copy(loop_.orders(), std::back_inserter(told_));
       taken += uint64_t{*r};
       idle = *r ? 0 : idle + 1;
       ASSERT_LT(idle, 100U) << "the device stopped after " << taken << " of " << n;
@@ -126,7 +136,34 @@ class Player {
     EXPECT_EQ(resumed.error(), want);
   }
 
+  void no_more_records() {
+    ASSERT_TRUE(told_.empty()) << "an event of the gateway without its record";
+    LogRecord r;
+    ASSERT_FALSE(log_->pop(r)) << "a record the model does not have: " << vectors::log_words(r);
+  }
+
+  void expect_record(const Words& w) {
+    LogRecord r;
+    ASSERT_TRUE(log_->pop(r)) << "no record";
+    std::string want = w.at(1);
+    for (std::size_t i = 2; i < w.size(); ++i) want += " " + w.at(i);
+    ASSERT_EQ(vectors::log_words(r), want) << to_string(r);
+    EXPECT_EQ(r.n, records_++);
+    if (r.kind != LogKind::kFate || told_.empty()) return;
+    // The whole event as step() gave it, the fields the model does not have too.
+    const OrderEvent e = told_.front();
+    told_.pop_front();
+    EXPECT_EQ(std::tie(r.fate, r.source, r.rule, r.id, r.user_ref, r.reason, r.lost_by, r.ts),
+              std::tie(e.fate, e.source, e.rule, e.id, e.user_ref, e.reason, e.lost_by, e.ts));
+    EXPECT_EQ(std::tie(r.side, r.qty, r.price, r.locate),
+              std::tie(e.order.side, e.order.qty, e.order.price, e.order.locate));
+  }
+
   void expect(const Words& w) {
+    if (w.at(0) == "expect_log") {
+      expect_record(w);
+      return;
+    }
     const Symbol& s = host_.symbols.at(vectors::parse_hex(w.at(1)));
     const Numbers want = numbers(w, 2);
     if (w.at(0) == "expect_state") {
@@ -143,6 +180,9 @@ class Player {
     }
   }
 
+  std::unique_ptr<LogQueue> log_ = std::make_unique<LogQueue>();
+  uint64_t records_ = 0;
+  std::deque<OrderEvent> told_;  // by step(), not compared with their records yet
   Host host_;
   Loop loop_;
 };

@@ -5,9 +5,11 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -18,6 +20,7 @@
 #include "hft/error.hpp"
 #include "hft/itch.hpp"
 #include "imbalance.hpp"
+#include "log_record.hpp"
 #include "loop.hpp"
 #include "threshold_taker.hpp"
 #include "trading_state.hpp"
@@ -104,6 +107,66 @@ inline Numbers state_of(const apps::Imbalance& s) {
           s.drops(apps::Imbalance::Drop::kPending),
           s.drops(apps::Imbalance::Drop::kNoRoom),
           s.drops(apps::Imbalance::Drop::kGateway)};
+}
+
+// The errors the scripts name (host fatal, expect_log).
+inline const std::map<std::string, hft::Error::Code>& error_codes() {
+  static const std::map<std::string, hft::Error::Code> kCodes{
+      {"kRingKind", hft::Error::Code::kRingKind},
+      {"kItchEntry", hft::Error::Code::kItchEntry},
+      {"kUnknownOrder", hft::Error::Code::kUnknownOrder},
+      {"kStrategyOrder", hft::Error::Code::kStrategyOrder},
+      {"kMailboxFull", hft::Error::Code::kMailboxFull}};
+  return kCodes;
+}
+inline std::string code_name(hft::Error::Code code) {
+  for (const auto& [name, c] : error_codes()) {
+    if (c == code) return name;
+  }
+  return "?";
+}
+
+// expect_log's words after the command (loop_vectors.py's log()). Only the fields the model has:
+// the others are the OrderEvent's own, which log_test.cpp checks.
+inline std::string log_words(const apps::LogRecord& r) {
+  using apps::LogKind;
+  static constexpr std::array<const char*, 7> kCommands{
+      "start", "stop", "resume", "confirm_open", "reconcile_begin", "reconcile_end", "after_reset"};
+  const std::string error = std::format("{} {:x} {:x}", code_name(r.code), r.addr, r.value);
+  const std::string order =
+      std::format("{:x} {:x} {:x} {:x}", r.locate, uint32_t{r.side}, r.qty, r.price);
+  const char* const command = kCommands.at(std::to_underlying(r.command));
+  const auto text = [&] -> std::string {
+    switch (r.kind) {
+      case LogKind::kState:
+        return std::format("state {:x} {:x}", r.locate, std::to_underlying(r.closed));
+      case LogKind::kFate:
+        return std::format("fate {:x} {:x} {:x} {:x} {:x} {:x}", std::to_underlying(r.fate),
+                           std::to_underlying(r.source), r.rule, r.id, std::to_underlying(r.reason),
+                           r.qty);
+      case LogKind::kRun:
+        return std::format("run {:x} {:x} {:x} {:x}", r.locate, std::to_underlying(r.strategy),
+                           std::to_underlying(r.run), std::to_underlying(r.reason));
+      case LogKind::kBook:
+        return std::format("book {:x} {:x}", r.unreliable, uint32_t{r.partial});
+      case LogKind::kArm:
+        return std::format("arm {:x} {:x}", r.locate, r.rule);
+      case LogKind::kDisarm:
+        return std::format("disarm {:x} {:x}", r.locate, r.rule);
+      case LogKind::kOrder:
+        return std::format("order {} {:x}", order, r.id);
+      case LogKind::kNoOrder:
+        return std::format("noorder {} {}", order, error);
+      case LogKind::kCommand:
+        return std::format("command {} {:x}", command, r.value);
+      case LogKind::kFailed:
+        return std::format("failed {} {}", command, error);
+      case LogKind::kError:
+        return "error " + error;
+    }
+    throw Error("no such log record kind");
+  };
+  return std::format("{:x} {}", r.taken, text());
 }
 
 // expect_loop <idx>, then per symbol its state's Closed and its imbalance strategy's fields

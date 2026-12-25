@@ -72,6 +72,8 @@ class SpscQueue {
 
   Side producer_;
   Side consumer_;
+  // T's own default values: clang-tidy looks past them at an enum without a 0.
+  // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization)
   alignas(kNoSharing) std::array<T, kCapacity> slots_{};
 };
 

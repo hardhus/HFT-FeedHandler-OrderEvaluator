@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
-#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -55,14 +54,7 @@ T must(Result<T> r) {
   return *std::move(r);
 }
 
-inline Error::Code code_of(const std::string& name) {
-  static const std::map<std::string, Error::Code> kCodes{
-      {"kRingKind", Error::Code::kRingKind},
-      {"kItchEntry", Error::Code::kItchEntry},
-      {"kUnknownOrder", Error::Code::kUnknownOrder},
-      {"kStrategyOrder", Error::Code::kStrategyOrder}};
-  return kCodes.at(name);
-}
+inline Error::Code code_of(const std::string& name) { return vectors::error_codes().at(name); }
 
 // The first line of a command.
 inline const Words& line_of(const std::vector<vectors::Line>& lines, const std::string& command) {
@@ -77,7 +69,9 @@ class Host {
  public:
   Host(const std::string& name, unsigned pace) : Host(slurp(name), pace, 0) {}
 
-  Result<Loop> loop() { return Loop::create(driver, ring, gateway, book, symbols); }
+  Result<Loop> loop(LogQueue* log = nullptr) {
+    return Loop::create(driver, ring, gateway, book, symbols, log);
+  }
 
   std::vector<vectors::Line> lines;
   ReplayDevice dev;

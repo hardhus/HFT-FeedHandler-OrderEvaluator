@@ -17,6 +17,9 @@
 // and the book stay marked as after any loss. Sequence numbers that go back without a Start of
 // Messages need Book::reset() and new TradingStates (their own headers say why).
 //
+// With a LogQueue every order, change of state, command and the permanent error goes to it as a
+// record (log_record.hpp).
+//
 // The parts outlive the loop, and only the loop gives them entries. Hot path (step()): no
 // allocation, no exception; the virtual calls are the register accesses.
 #pragma once
@@ -33,6 +36,7 @@
 #include "hft/event_ring.hpp"
 #include "hft/order_gateway.hpp"
 #include "imbalance.hpp"
+#include "log_record.hpp"
 #include "threshold_taker.hpp"
 #include "trading_state.hpp"
 
@@ -52,7 +56,7 @@ class Loop {
   // or stock is not its symbol's, an imbalance strategy whose locate is not booked, or a taker
   // whose slot another one has.
   static Result<Loop> create(Driver& driver, EventRing& ring, OrderGateway& gateway, Book& book,
-                             std::span<Symbol> symbols);
+                             std::span<Symbol> symbols, LogQueue* log = nullptr);
 
   // Once, after the first load: every taker's rule to its slot, disarmed (N5).
   Result<void> start();
@@ -90,21 +94,52 @@ class Loop {
 
  private:
   Loop(Driver& driver, EventRing& ring, OrderGateway& gateway, Book& book,
-       std::span<Symbol> symbols)
-      : driver_(&driver), ring_(&ring), gateway_(&gateway), book_(&book), symbols_(symbols) {}
+       std::span<Symbol> symbols, LogQueue* log)
+      : driver_(&driver),
+        ring_(&ring),
+        gateway_(&gateway),
+        book_(&book),
+        symbols_(symbols),
+        log_(log),
+        marks_(marks()) {}
+
+  // The book's marks, as a kBook record has them.
+  struct Marks {
+    uint8_t unreliable;
+    bool partial;
+    friend bool operator==(const Marks&, const Marks&) = default;
+  };
 
   std::unexpected<Error> fail(const Error& error);
+  Result<void> halt();  // stop() without its record
   Result<void> take(const Entry& entry);
   Result<void> give(std::span<const OrderEvent> events);
+  Result<void> settle();                // reconcile_end() without its records
   Result<void> update(Symbol& symbol);  // the taker's command, if any
   Result<void> update_all();
   Result<void> pause_all();
+
+  // The log. Without a queue none of them does anything.
+  void write(LogRecord record);
+  void write_command(LogCommand command, uint32_t value = 0);
+  // Passes the result of a command on, its error written.
+  template <class T>
+  Result<T> done(LogCommand command, Result<T> result);
+  void write_fate(const OrderEvent& event);
+  void write_order(uint16_t locate, const HostOrder& order, const Result<OrderId>& id);
+  void write_marks();
+  // Calls change(symbol), then writes what it changed: the trading state, then the strategies.
+  template <class F>
+  auto watch(Symbol& symbol, F change);
+  [[nodiscard]] Marks marks() const;
 
   Driver* driver_;
   EventRing* ring_;
   OrderGateway* gateway_;
   Book* book_;
   std::span<Symbol> symbols_;
+  LogQueue* log_;
+  Marks marks_;  // as last written
   std::optional<Error> error_;
   Entry entry_;
   std::span<const OrderEvent> orders_;
