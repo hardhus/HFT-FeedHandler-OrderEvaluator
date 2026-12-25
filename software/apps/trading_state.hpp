@@ -14,9 +14,9 @@
 // - the last Stock Trading Action (H) is 'T'; none yet counts as halted (specification 1.2.2).
 // - no Operational Halt (h) of Nasdaq is on; it and H never lift each other (1.2.8).
 //
-// on_entry() takes every ring entry, of every kind, in ring order. Nothing is allocated or thrown.
-// Sequence numbers that go back without an S 'O' need a new TradingState, as the book needs a
-// reset().
+// on_entry() takes every ring entry, of every kind, in ring order; those reads() is false for
+// change nothing and may be left out. Nothing is allocated or thrown. Sequence numbers that go back
+// without an S 'O' need a new TradingState, as the book needs a reset().
 #pragma once
 
 #include <cstdint>
@@ -42,6 +42,11 @@ enum class Closed : uint8_t {
 class TradingState {
  public:
   TradingState(uint16_t locate, const itch::Stock& stock) : locate_(locate), stock_(stock) {}
+
+  // Whether on_entry() may change a state: the loss flag, a GAP entry, an S, R, H or h. The same
+  // answer for every symbol, so an owner of many asks once per entry and gives on_entry() only
+  // these.
+  [[nodiscard]] static bool reads(const Entry& entry);
 
   // itch::decode's kItchEntry (the core broke the entry format) for an S, R, H or h; it also counts
   // as a loss. Not kept: the next entry is taken.

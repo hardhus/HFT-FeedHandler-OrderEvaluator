@@ -83,8 +83,10 @@ Result<bool> Loop::step() {
 Result<void> Loop::take(const Entry& entry) {
   orders_ = {};
   book_events_ = {};
-  for (Symbol& s : symbols_) {
-    if (auto r = s.state.on_entry(entry); !r) return r;
+  if (TradingState::reads(entry)) {
+    for (Symbol& s : symbols_) {
+      if (auto r = s.state.on_entry(entry); !r) return r;
+    }
   }
   const auto orders = gateway_->on_entry(entry);
   if (!orders) return std::unexpected(orders.error());

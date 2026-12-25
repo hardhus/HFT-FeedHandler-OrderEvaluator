@@ -22,6 +22,12 @@ bool serial_le(uint64_t a, uint64_t b) { return static_cast<int64_t>(a - b) <= 0
 
 }  // namespace
 
+bool TradingState::reads(const Entry& entry) {
+  if (entry.overflow_before() || entry.kind() == desc::Kind::GAP) return true;
+  return entry.kind() == desc::Kind::ITCH_RAW &&
+         kStateTypes.contains(static_cast<char>(entry.as<desc::ItchRawEntry>().raw_lo[0]));
+}
+
 Result<void> TradingState::on_entry(const Entry& entry) {
   if (entry.overflow_before()) day_.lost = true;
   if (entry.kind() == desc::Kind::GAP) {

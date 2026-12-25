@@ -42,7 +42,9 @@ itch::Stock stock_of(const std::string& word) {
 TEST(TradingState, TheModelsScenario) {
   std::ifstream in(HFT_STATE_SAMPLE);
   ASSERT_TRUE(in) << HFT_STATE_SAMPLE;
-  TradingState state(0, {});  // until the first `new`
+  TradingState state(0, {});       // until the first `new`
+  TradingState only_read = state;  // gets only the entries reads() names, as Loop gives them
+  std::size_t left_out = 0;
   std::size_t steps = 0;
   for (const auto& l : vectors::read_lines(in)) {
     SCOPED_TRACE(std::format("line {}", l.number));
@@ -50,13 +52,22 @@ TEST(TradingState, TheModelsScenario) {
     if (command == "new") {
       state = TradingState(static_cast<uint16_t>(vectors::parse_hex(l.words.at(1))),
                            stock_of(l.words.at(2)));
+      only_read = state;
     } else if (command == "entry") {
-      const auto r = state.on_entry(entry_of(l.words.at(2)));
+      const Entry entry = entry_of(l.words.at(2));
+      const auto r = state.on_entry(entry);
       ASSERT_TRUE(r.has_value()) << to_string(r.error());
+      if (TradingState::reads(entry)) {
+        ASSERT_TRUE(only_read.on_entry(entry).has_value());
+      } else {
+        ++left_out;
+      }
     } else if (command == "restart") {
       state.restart();
+      only_read.restart();
     } else if (command == "confirm") {
       state.confirm_open();
+      only_read.confirm_open();
     } else {
       FAIL() << command;
     }
@@ -66,10 +77,12 @@ TEST(TradingState, TheModelsScenario) {
     }
     const auto want = static_cast<Closed>(vectors::parse_hex(l.words.at(1)));
     EXPECT_EQ(state.closed(), want);
+    EXPECT_EQ(only_read.closed(), want);
     EXPECT_EQ(state.is_open(), want == Closed::kOpen);
     ++steps;
   }
   EXPECT_GT(steps, 50U);
+  EXPECT_GT(left_out, 0U);
 }
 
 TEST(TradingState, ABrokenEntryIsALossAndNotKept) {
