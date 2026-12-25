@@ -11,7 +11,7 @@ set(HFT_BOOK_VECTORS "${CMAKE_BINARY_DIR}/../book.vec" CACHE FILEPATH "the order
 set(HFT_LOOP_VECTORS "${CMAKE_BINARY_DIR}/../loop" CACHE PATH "the strategies' loop's ReplayDevice scripts")
 
 add_executable(hft_replay_tests replay_vectors_test.cpp driver_replay_test.cpp event_ring_replay_test.cpp
-                                 order_replay_test.cpp book_replay_test.cpp loop_replay_test.cpp)
+                                 order_replay_test.cpp book_replay_test.cpp loop_replay_test.cpp loop_host.hpp)
 target_link_libraries(hft_replay_tests PRIVATE hft hft_apps hft_replay hft_vectors GTest::gtest_main)
 target_compile_definitions(hft_replay_tests PRIVATE HFT_REPLAY_VECTORS="${HFT_REPLAY_VECTORS}"
                                                     HFT_DRIVER_VECTORS="${HFT_DRIVER_VECTORS}"
