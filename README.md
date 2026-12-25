@@ -38,7 +38,7 @@ for the RTL rules.
 | `firmware/constraints/` | Netlist-driven CDC constraints (`cdc.tcl`) |
 | `firmware/lint/` | Verilator waivers and Verible format flags |
 | `scripts/` | Bootstrap, setup and doctor scripts; `gen_csr.sh` (PeakRDL) |
-| `software/` | C++ host side ([`software/README.md`](software/README.md)): the host library `libhft` (`lib/`, `include/hft/`: the `hft::Device` interface, typed CSR access, the driver, the event ring consumer, the ITCH messages and the order book, the order gateway), generated headers (`include/gen/`: CSR map, ring descriptors), the test devices (`devices/`: `ReplayDevice`, the Verilator `SimDevice`, `MockDevice`, their shared vector reader), the GoogleTest suites (`tests/`) and the benchmarks (`bench/`) |
+| `software/` | C++ host side ([`software/README.md`](software/README.md)): the host library `libhft` (`lib/`, `include/hft/`: the `hft::Device` interface, typed CSR access, the driver, the event ring consumer, the ITCH messages and the order book, the order gateway), the example strategies (`apps/`), generated headers (`include/gen/`: CSR map, ring descriptors), the test devices (`devices/`: `ReplayDevice`, the Verilator `SimDevice`, `MockDevice`, their shared vector reader), the GoogleTest suites (`tests/`) and the benchmarks (`bench/`) |
 
 ## Stack
 
@@ -266,6 +266,22 @@ F9 closes the RTL round; the C++ host side comes next.
     pass again.
   - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (1108 tests, 2 long ones,
     `just cpp-san` and `just cosim` with 257 and 256 C++ tests).
+- **C5, strategies:** two examples and the loop that runs them, in `software/apps/`
+  ([`software/`](software/README.md#the-strategies)). They show the hybrid split; they make no claim of profit.
+  - `ThresholdTaker` programs a rule of the core and arms it again each time it fires: the core sends the order, the
+    host decides when it may. `Imbalance` follows the order book and sends its own orders through the mailbox.
+  - Every order holds its shares of a fixed limit before it can exist. A symbol is traded only while the feed says it is
+    open and nothing was lost; an error the loop cannot go on from sets the kill switch.
+  - Tested against Python models: in closed-loop replay scripts, where the core's models react to the host's orders; in
+    the co-simulation, where a rule armed again by the host fires a second time in `HFT_Core` and a book signal sends a
+    mailbox order; and on the real Nasdaq ranges (below). Lost orders, the timing of the `MBOX_SPACE` reads and the
+    kill switch's cancels are checked in the loop on replay only.
+  - `just bench` also measures the whole step of the loop, from the ring entry to the register writes: with one symbol
+    traded about 310 ns per message on the Pi 5 and 180 ns on WSL, and about 15 and 10 ns more for each further symbol.
+  - 84 mutants in the phase's gate, each caught by its gate; C4's (68), C3's (40), C2's (33), C1's (28) and C0's lint
+    gate (7) pass again.
+  - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (1207 tests, 2 long ones,
+    `just cpp-san` and `just cosim` with 305 and 304 C++ tests).
 
 ## Latency
 
@@ -305,6 +321,10 @@ never cached or uploaded.
 - **Order book** (`just itch-real`, every push): `hft::Book` takes every message of each range, through the event
   ring's consumer, with every symbol booked. Its levels, orders, best prices and counters equal the Python book
   model's after every 65 536 messages and at the end, with no unknown order and no integrity error.
+- **Strategies** (`just itch-real`, every push): the loop runs `Imbalance` on six stocks (AAPL, AMD, CSCO, MSFT, MU,
+  SPY), with each order's `ORDER_SENT` coming 64 entries later. On the 2019 range it sends the same 492 orders as the
+  Python model, each at the same entry; the 2025 range ends before the market opens, and it sends none. No fill is
+  simulated.
 - **RTL** (`just itch-real-rtl`, the manual `itch-real-rtl` workflow, once per phase): `itch_decoder` takes every
   message of each range at line rate in its real packets, with the symbol filter on and the host subscribing to
   symbols as their Stock Directory messages pass; every result and event is checked against the model. The system

@@ -72,7 +72,7 @@ just cpp-san              # the same with ASan, UBSan and libstdc++'s assertions
 just test-one reset_sync  # tests matching a name (pytest -k)
 just test-one net_model   # golden-model self-tests only (no simulator, seconds)
 just waves reset_sync     # re-run with FST tracing and print the .fst paths
-just itch-real            # real Nasdaq data: the models and the C++ book (downloads into build/itch-real, ~10 min)
+just itch-real            # real Nasdaq data: the models, the C++ book and the strategies (downloads into build/itch-real, ~10 min)
 just itch-real-rtl        # real Nasdaq data through itch_decoder and the system test (see below)
 just latency              # the latency tables of the last tc_latency_report runs (build/latency_report.md)
 just coverage             # merge every run's coverage, map the audit/04 crosses (`just ci`: --strict)
@@ -180,6 +180,9 @@ the WSL disk is much faster than `/mnt/d`, see `.env.example`):
   minutes and the arm64 one about 31; the Pi 15 plus 14, WSL 25 plus 15. The C4 mutation gate
   (`audit/c4-mutasyon/s9_mut.py`, 68 mutants, under `build/c4-mut`) takes about 30 minutes on WSL once its builds are
   warm. Run one gate at a time: two side by side ran an 8 GB machine out of memory.
+  After C5 (1207 tests, `just cpp-san` and `just cosim` with 305 and 304 C++ tests): the x64 `ci` job 36 to 61
+  minutes and the arm64 one about 50; the Pi 15 plus 14, WSL 25 to 26 plus 19 to 21. The C5 mutation gate is
+  `audit/c5-mutasyon/s9_mut.py` (84 mutants, under `build/c5-mut`).
 - **Every run has a seed.** Each test prints a line such as
   `[hft] reset_sync seed=1302067203 build=reset_sync_33b5cad549 ... (rerun: HFT_SEED=1302067203)`.
   The seed drives cocotb's `random` and Verilator's randomized initial state (`--x-initial unique`): flops without a
@@ -285,7 +288,8 @@ not match after a fresh download means the file on the server changed, and the t
 - `just itch-real` (`firmware/tb/real/`): the ITCH and Mold models on every message, with order-book consistency
   checks, and the C++ book: `book_real.py` runs the Python book model over the range and writes the ring entries and
   the model's summaries, then `hft_book_real` (built by the recipe in Release) plays them into `hft::Book` and
-  compares. About 9 minutes on WSL with the data downloaded; CI job `itch-real` on every push (4 to 6 minutes). The
+  compares. `loop_real.py` and `hft_loop_real` do the same for the strategies' loop on six stocks. About 10 minutes
+  on WSL with the data downloaded; CI job `itch-real` on every push (5 to 8 minutes). The
   C++ side takes up to 1.7 GiB of memory, so it runs one source at a time. Its entry files (over 1 GiB a source) are
   deleted on success; after a failure they stay, and the message gives the command that runs the C++ side again.
 - `just itch-real-rtl` (`tc_real_itch` of `test_itch_decoder` and `test_rx_csr`): `itch_decoder` on every message
@@ -320,20 +324,21 @@ through ctest and need no simulator:
   error paths and order path commands on `MockDevice` (GoogleMock), `RingRegion` and `EventRing`'s mechanics on
   hand-written entries, `OrderGateway` (the mailbox writes, the fates, reconcile, the step after a reset) on
   GoogleMock with a real ring, `hft::itch` on hand-written messages, `OrderTable` and `Book` (every rule, 40 levels
-  a side), GoogleTest;
+  a side), the strategies, their parts and `Loop`, GoogleTest;
 - **replay** (`tests/replay/`): the scenarios the Python side writes from its models, played by `ReplayDevice`:
   the ring (`replay_vectors.py`: wrap, torn entries, a full ring, the host's ring rules), the driver
   (`driver_vectors.py`: each configuration's whole load sequence, and the counters), `EventRing`
   (`ring_vectors.py`: four passes of every kind, read at eight paces, byte for byte), `OrderGateway`
-  (`order_vectors.py`: orders, cancels, lost rejects and a reconcile, every fate and counter from the models) and
-  `Book` (`book_vectors.py`: every message type, integrity error, loss and full capacity, every event from the model);
+  (`order_vectors.py`: orders, cancels, lost rejects and a reconcile, every fate and counter from the models), `Book`
+  (`book_vectors.py`: every message type, integrity error, loss and full capacity, every event from the model) and
+  `Loop` (`loop_vectors.py`: closed-loop scripts, every register access and the strategies' state from the models);
 - **no exceptions** (`lib.no_exceptions.*`): each `libhft` source compiled once more with `-fno-exceptions`;
 - **features** (`tests/features/`): `include/hft/features.hpp` compiled with each feature removed, one below the
   version it needs and at exactly it, so every check is shown to stop the build.
 
-`just cpp` writes the replay, driver, ring, order and book vectors, builds in Release and runs them in seconds; arguments go to ctest
-(`just cpp -R Replay`, `just cpp --output-on-failure`). `just cpp-san` builds every target, GoogleTest included,
-in Debug with `-fsanitize=address,undefined -fno-sanitize-recover=all` and `-D_GLIBCXX_ASSERTIONS`, and adds the
+`just cpp` writes the replay, driver, ring, order, book and loop vectors, builds in Release and runs them in seconds;
+arguments go to ctest (`just cpp -R Replay`, `just cpp --output-on-failure`). `just cpp-san` builds every target,
+GoogleTest included, in Debug with `-fsanitize=address,undefined -fno-sanitize-recover=all` and `-D_GLIBCXX_ASSERTIONS`, and adds the
 sanitizer test (`tests/san/`): a heap overflow, a signed overflow and a vector index past the end must each stop
 the program with its own tool's message. `just ci` runs `cpp-san`; `just cosim` runs the plain tests as well.
 
@@ -359,6 +364,20 @@ quiet WSL (`hft_book_real` prints it). `BM_Search` compares the level searches; 
 binary search, was the fastest at 4096 levels on both machines, and on the real data 5 to 12 % faster than binary
 search alone.
 
+After C5, `Loop::step()` (`BM_Loop*`: the poll, the trading states, the gateway, the book on 64 locates, the
+strategies and their register writes; the lowest and highest of three runs, in ns):
+
+| Benchmark | Pi 5 | WSL |
+|---|---|---|
+| A message of the 2019 mix, 1 symbol traded | 307–319 | 175–182 |
+| The same, 6 symbols | 384–397 | 222–225 |
+| The same, 64 symbols | 1274–1297 | 801–811 |
+| An Add and its Delete | 626–635 | 366–371 |
+| A signal, its mailbox order (12 writes), its `ORDER_SENT` and the Delete | 926–942 | 583–590 |
+| A rule's `ORDER_SENT` and the command that arms it again | 212–213 | 145–148 |
+
+The writes go to a device that only counts them, so these too are floors, not an order's latency.
+
 `just doctor` checks the compiler CMake will use (`$CXX`, else `g++`) against `features.hpp`. Ubuntu 24.04 ships
 GCC 13: install `g++-14` and set `CC=gcc-14 CXX=g++-14` (CI does this). Debian 13 and the Pi's OS have GCC 14.
 
@@ -376,12 +395,14 @@ same `hft::Device` interface (`software/include/hft/device.hpp`) a board will im
   `firmware/tb/common/cosim_vectors.py` writes from the Python models: a configuration `hft::Driver` loads (the
   software contract after reset, on a ring memory full of stale bytes), packets that fire a rule, a bad FCS, a duplicate, two host orders through `hft::OrderGateway` (one the risk model rejects for LOCATE,
   then one it accepts), and every expected ring entry, TX frame, order event and snapshot counter; the snapshots are the driver's, and `hft::EventRing` reads the ring with a
-  `CONS_IDX` write every second entry, so the RTL gets them. At the end its count must equal `RING_WRITTEN` and
+  `CONS_IDX` write every third entry, so the RTL gets them. At the end its count must equal `RING_WRITTEN` and
   `RING_COMMIT_ENTRIES`, and `CONS_IDX` must read back the last index it reported. Every entry also goes to the gateway, whose events,
   budget and UserRefNum must be the models' and whose Sent and Rejected counts must match the snapshot's
   `ORDERS_SENT_*` and `RISK_REJECT_*` counters. The same loop gives every entry to `hft::Book` too, whose events and last
-  summary must be the book model's. The C++ side only executes and compares; it has no golden model of its own. The
-  timestamps the models cannot predict are listed as masked fields and checked for order and range instead.
+  summary must be the book model's. The scenario's last part is hybrid: `hft::apps::Loop` runs both strategies on the
+  same core, a rule fires, the host arms it again and it fires a second time, and a book signal sends a mailbox order;
+  the strategies' state at the end must be the host model's. The C++ side only executes and
+  compares; it has no golden model of its own. The timestamps the models cannot predict are listed as masked fields and checked for order and range instead.
   `tb/selftest/test_cosim_vectors.py` checks the generator.
 - `just cosim` writes the vectors into `build/cosim/`, configures `software/` with `HFT_COSIM=ON` (Verilator's
   CMake package from the pinned OSS CAD Suite, C++23), builds and runs `ctest`: the scenario with two seeds

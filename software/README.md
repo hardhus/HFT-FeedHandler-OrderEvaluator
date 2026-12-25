@@ -3,8 +3,8 @@
 The C++ software that runs the FPGA from the host. Today it holds the host library `libhft` (typed register access,
 the driver: the load after reset, the order path's commands, the snapshot and the counters; the event ring's
 consumer; the ITCH messages and the order book built from them; the order gateway: host orders through the mailbox
-and every order's fate from the ring), the device interface it runs on, three test devices, the vector files they
-play, the tests and the benchmarks. The strategies come in later phases (audit/18, C5 onwards).
+and every order's fate from the ring), two example strategies and the loop that runs them, the device interface it
+runs on, three test devices, the vector files they play, the tests and the benchmarks.
 
 C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Google Benchmark are pinned in
 [`deps.env`](deps.env) and built from the source trees `just setup` unpacks into `.tools/googletest` and
@@ -29,18 +29,18 @@ C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Goo
 | `include/hft/features.hpp` | Every C++23 feature the code uses, checked by its feature-test macro: a compiler or library without one stops with the feature's name. A new feature is added here before its first use |
 | `include/gen/` | Generated, never edited: the CSR map (`hft_csr.h`, from `firmware/rdl/`) and the ring entry layout (`event_desc.h`); `just gen` writes them, `just gen-check` checks them |
 | `lib/` | `libhft` (`hft`): the host library, without exceptions (a test compiles each file with `-fno-exceptions`) |
-| `apps/` | The strategies and their parts (`hft_apps`), by the same rules: no exceptions, nothing allocated |
-| `devices/vectors/` | The vector file reader the test devices share, `read_config` for the `cfg` lines, the order gateway's lines (`order_lines`) and the book's (`book_lines`) (`hft_vectors`) |
+| `apps/` | The strategies (`ThresholdTaker`, `Imbalance`), their parts (`TradingState`, `Exposure`) and `Loop`, which runs them (`hft_apps`), by the same rules: no exceptions, nothing allocated |
+| `devices/vectors/` | The vector file reader the test devices share, `read_config` for the `cfg` lines, the order gateway's lines (`order_lines`), the book's (`book_lines`) and the strategies' (`loop_lines`) (`hft_vectors`) |
 | `devices/mock/` | `hft::MockDevice`: `hft::Device` in GoogleMock, for the driver's error paths (`hft_mock`) |
 | `devices/replay/` | `hft::ReplayDevice`: a scenario played into the ring, no simulator (`hft_replay`) |
 | `devices/sim/` | `hft::SimDevice`: `HFT_Core` under Verilator (`hft_sim`; only with `HFT_COSIM=ON`) |
-| `tests/unit/` | GoogleTest unit tests: the reader, ReplayDevice, the CSR layer, the configuration, the driver (on MockDevice), the ring consumer, the order gateway, the ITCH messages, the order table and the book |
+| `tests/unit/` | GoogleTest unit tests: the reader, ReplayDevice, the CSR layer, the configuration, the driver (on MockDevice), the ring consumer, the order gateway, the ITCH messages, the order table, the book, and the strategies, their parts and their loop |
 | `tests/replay/` | Tests on the scenarios `replay_vectors.py`, `driver_vectors.py`, `ring_vectors.py`, `order_vectors.py`, `book_vectors.py` and `loop_vectors.py` write, played by ReplayDevice |
 | `tests/real/` | `hft_book_real` and `hft_loop_real`: the book and the strategies' loop on a real Nasdaq range (built always, run only by `just itch-real`) |
 | `tests/features/` | `features.hpp` compiled with each feature taken away, one below the version the code needs and at exactly it |
 | `tests/san/` | The sanitizer build's own test: ASan, UBSan and libstdc++'s assertions each stop their kind of bug |
 | `tests/cosim/` | The co-simulation smoke test on `SimDevice` (only with `HFT_COSIM=ON`) |
-| `bench/` | Google Benchmark: `EventRing::poll()`, `OrderGateway::send()` and `on_entry()`, `Book::on_entry()` (`just bench`) |
+| `bench/` | Google Benchmark: `EventRing::poll()`, `OrderGateway::send()` and `on_entry()`, `Book::on_entry()`, `Loop::step()` (`just bench`) |
 
 Every source file belongs to a CMake target; the selftest `test_every_cpp_file_is_built` checks it, so a file is
 neither left unbuilt nor unlinted.
@@ -172,6 +172,39 @@ they will on a board. Hugepages come with the hot path work (C6).
 Errors are values: `hft::Result<T>` is `std::expected<T, hft::Error>`, and an `Error` names its kind, the register
 and the value read. The library throws nothing.
 
+## The strategies
+
+`apps/` holds two examples on top of the library. They show how the host and the core share the work; they make no
+claim of profit. The exchange's answers do not reach the host (no session, so no fills and no cancels of a resting
+order), so both send only IOC orders and count every order that left as filled whole.
+
+- **`ThresholdTaker`**, the hybrid one: it programs one rule of the core (buy sell orders at or below a fixed
+  threshold) and decides when that rule is armed. The core sends the order without the host. A rule disarms itself
+  when it fires; the strategy arms it again when the rule's `ORDER_SENT` comes through the ring, while the symbol is
+  open and the limit has room for another order. After a reject the reason decides: some go on, some pause it until
+  `resume()`, a configuration error stops it for good (`run_state.hpp`). Closing or pausing disarms it.
+- **`Imbalance`**, on the book: when the shares of the two best levels lean far to one side, it takes the best level of
+  the other side with a host order through the mailbox. It has at most one order pending, a largest spread, and two
+  thresholds (enter and exit), so one crossing gives at most one try. It is silent while the book is unreliable or
+  partial.
+- **`Exposure`**: the shares a strategy may still trade on one side. They are held before an order can exist (before
+  the send, or before the arm command), then spent or released when its fate is known; held plus spent never passes
+  the limit. Buys and sells do not net. The limits count from `create()`: one per trading day.
+- **`TradingState`**: whether a symbol may be traded now. Open needs all of: nothing lost since the day's Start of
+  Messages, the day's Stock Directory naming the symbol for its locate, market hours (System Event `Q`), a last
+  Trading Action of `T`, and no Operational Halt. A loss may have hidden a halt, so it closes the symbol until the
+  next day or the operator's `confirm_open()`.
+- **`Loop`**: `step()` takes one ring entry and gives it, in this order, to every symbol's trading state, the order
+  gateway, the book and the strategies, whose commands and orders go out at once. An error it cannot go on from (the
+  ring's, the gateway's, a refused register command) sets the kill switch, pauses every strategy and stays. A full
+  book is not one: the book marks itself unreliable, `Imbalance` stays silent and `ThresholdTaker` goes on. The
+  owner's sequence at the start and after a reset is in `loop.hpp`.
+
+**Known limits.** Lost orders, the timing of the `MBOX_SPACE` reads and the kill switch's cancels are checked in the
+loop only against the Python models, on `ReplayDevice`; the co-simulation's hybrid part has none of them. Every
+entry goes to every symbol, so the loop's cost grows with the number of symbols traded (`BM_LoopMix`,
+[DEVELOPMENT.md](../docs/DEVELOPMENT.md)).
+
 ## Devices
 
 Tests run against `hft::Device`, so the same host code can run on any of these:
@@ -218,11 +251,18 @@ written into a text file the C++ test plays and compares.
 - `firmware/tb/common/book_real.py` does the same for a whole real range (`just itch-real`): the entries go into a
   binary file beside the script, which `ReplayDevice` streams (over 1 GiB a source), with a summary every 65 536
   entries.
+- `firmware/tb/common/loop_vectors.py` writes the strategies' closed-loop scripts (`loop/*.vec`): the core's models
+  answer the arm commands and orders of the host model (`firmware/tb/model/host_loop.py`), through a day, a reset,
+  eight random runs, and for each part that can find an entry the core never writes one script with it. The test compares every register access in order and, after
+  every action, the trading states and the strategies, with the entries coming one by one and up to 16 at a time.
+- `firmware/tb/common/loop_real.py` does the same for a real range (`just itch-real`): `Imbalance` on six stocks, every
+  order with the entry it follows, and the strategies' state every 65 536 entries.
 - `firmware/tb/common/itch_vectors.py` writes `tests/unit/itch_sample.vec`, the hand-written messages `hft::itch` is
   tested on; the file is in the repository.
 - `firmware/tb/common/cosim_vectors.py` writes the smoke test's scenario (`smoke.vec`): a configuration the driver
   loads into `HFT_Core`, packets through the whole core, two host orders through `OrderGateway` (one the risk model
-  rejects, one it accepts), and every expected ring entry, TX frame, order event, book event and counter.
+  rejects, one it accepts), then the hybrid part, where `Loop` runs both strategies on the core, and every expected
+  ring entry, TX frame, order event, book event, strategy state and counter.
 - A configuration travels as `cfg` lines (`firmware/tb/common/cfg_vectors.py` writes them, `read_config` reads
   them); a sample with a different value in every field checks the two against each other.
 
@@ -237,7 +277,7 @@ reference. The recipes write the files before each run, so they never go stale.
 | `just cpp` | Unit, replay, features and no-exceptions tests (Release, `$HFT_BUILD_DIR/cpp`); arguments go to ctest, e.g. `just cpp -R Driver` |
 | `just cpp-san` | The same plus the sanitizer test, with ASan, UBSan (no recovery) and `_GLIBCXX_ASSERTIONS` on every target (Debug, `$HFT_BUILD_DIR/cpp-san`) |
 | `just cosim` | `HFT_COSIM=ON`: every test above and the smoke test on two seeds; clang-tidy on the co-simulation files (`$HFT_BUILD_DIR/cosim`) |
-| `just bench` | The benchmarks in Release (`$HFT_BUILD_DIR/bench`), the results also in `results.json`; fails if a benchmark's own check failed. Arguments go to the benchmark, e.g. `just bench --benchmark_filter=PollEmpty` or `--benchmark_filter=BM_Book` |
+| `just bench` | The benchmarks in Release (`$HFT_BUILD_DIR/bench`), the results also in `results.json`; fails if a benchmark's own check failed. Arguments go to the benchmark, e.g. `just bench --benchmark_filter=PollEmpty` or `--benchmark_filter=BM_Loop` |
 | `just itch-real` | The models, the book and the strategies' loop on real Nasdaq data: builds `hft_book_real` and `hft_loop_real` in Release (`$HFT_BUILD_DIR/cpp-real`) and compares them with their models on each range (downloads the data; about 12 minutes) |
 | `just lint` | clang-format and clang-tidy on the other C++ files (with the RTL and Python gates) |
 | `just fmt` | clang-format in place |
