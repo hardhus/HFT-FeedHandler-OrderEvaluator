@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <fstream>
 #include <ios>
 #include <map>
@@ -17,6 +18,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -242,11 +244,12 @@ class Player {
 };
 
 // The script and the most ring entries the device writes per poll.
-class LoopReplay : public testing::TestWithParam<std::tuple<std::string, unsigned>> {};
+// The name is a string_view: GCC 14.2 on arm64 crashes on testing::Combine with a std::string.
+class LoopReplay : public testing::TestWithParam<std::tuple<std::string_view, unsigned>> {};
 
 TEST_P(LoopReplay, GivesTheModelsRegisterAccessesAndState) {
   const auto& [name, pace] = GetParam();
-  Player p(name, pace);
+  Player p(std::string(name), pace);
   std::size_t actions = 0;
   ASSERT_NO_FATAL_FAILURE(p.run(actions));
   EXPECT_GT(actions, 2U);
@@ -260,7 +263,7 @@ INSTANTIATE_TEST_SUITE_P(
                                      "fatal_state", "fatal_gateway", "fatal_taker", "fatal_book"),
                      testing::Values(1U, 16U)),
     [](const auto& test) {
-      return std::get<0>(test.param) + "_pace_" + std::to_string(std::get<1>(test.param));
+      return std::format("{}_pace_{}", std::get<0>(test.param), std::get<1>(test.param));
     });
 
 // create() refuses strategies that do not fit their symbol, the book or each other.
