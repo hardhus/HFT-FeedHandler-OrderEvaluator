@@ -14,6 +14,7 @@ int main(int argc, char** argv) {  // NOLINT(misc-const-correctness)
     hft::bench::register_ring_poll();
     hft::bench::register_order_gateway();
     hft::bench::register_book();
+    hft::bench::register_loop();
     benchmark::Initialize(&argc, argv);
     if (benchmark::ReportUnrecognizedArguments(argc, argv)) return 1;
     benchmark::RunSpecifiedBenchmarks();
