@@ -11,10 +11,11 @@
 #   tests/real/       hft_book_real: the book on real Nasdaq data (`just itch-real` runs it; not a ctest)
 #   tests/features/   include/hft/features.hpp stops the build for each missing feature
 #   tests/san/        the sanitizer build stops each kind of bug (HFT_SANITIZE only as a test)
+#   tests/thread/     tests with several threads, and that ThreadSanitizer stops a race (HFT_TSAN only as a test)
 #   tests/cosim/      the co-simulation smoke test (HFT_COSIM only)
 #   bench/            benchmarks (Google Benchmark)
 # `just cpp` builds and runs the unit, replay and features tests, `just cpp-san` the same with HFT_SANITIZE=ON (and
-# tests/san), `just cosim` adds HFT_COSIM=ON; each generates its vectors first. Each of them builds the benchmarks
+# tests/san), `just cosim` adds HFT_COSIM=ON, `just cpp-tsan` builds and runs tests/thread with HFT_TSAN=ON; each generates its vectors first. Each of them builds the benchmarks
 # without running them; `just bench` builds them in Release and runs them.
 cmake_minimum_required(VERSION 3.20)
 project(hft_software LANGUAGES CXX)
@@ -26,6 +27,17 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(HFT_COSIM "Build the Verilator co-simulation (SimDevice and its smoke test)" OFF)
 option(HFT_SANITIZE "Build everything with ASan, UBSan and libstdc++'s assertions (just cpp-san)" OFF)
+option(HFT_TSAN "Build everything with ThreadSanitizer (just cpp-tsan)" OFF)
+if(HFT_SANITIZE AND HFT_TSAN)
+  message(FATAL_ERROR "HFT_SANITIZE and HFT_TSAN cannot be combined: one program takes ASan or TSan")
+endif()
+
+# The ThreadSanitizer build (audit/25 S1): every target, GoogleTest included. -fno-builtin: GCC expands a memcpy of a
+# fixed size inline and ThreadSanitizer does not see that access; as a call it does (tests/thread/tsan_test.cpp).
+if(HFT_TSAN)
+  add_compile_options(-fsanitize=thread -fno-builtin -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=thread)
+endif()
 
 # The sanitizer build (audit/19 S6): every target, GoogleTest included, so ASan sees all allocations. Any UBSan
 # report stops the test (no recovery). _GLIBCXX_ASSERTIONS checks operator[] and the like, which .clang-tidy leaves
@@ -76,6 +88,7 @@ add_subdirectory(tests/replay)
 add_subdirectory(tests/real)
 add_subdirectory(tests/features)
 add_subdirectory(tests/san)
+add_subdirectory(tests/thread)
 add_subdirectory(bench)
 
 if(HFT_COSIM)

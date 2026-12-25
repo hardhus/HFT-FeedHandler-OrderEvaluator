@@ -317,6 +317,26 @@ cpp *ARGS:
 cpp-san *ARGS:
     just cpp-tests cpp-san Debug ON "$@"
 
+# The tests with several threads (software/tests/thread) with ThreadSanitizer ($HFT_BUILD_DIR/cpp-tsan); arguments go
+# to ctest. setarch -R turns address randomization off: with it on, GCC 14's ThreadSanitizer often does not start
+# (audit/25 B6). It cannot start at all on a 47-bit arm64 kernel (the Pi 5's): the recipe says so and passes, and
+# `just cpp` runs the same tests there without it.
+[positional-arguments]
+[script("bash")]
+[unix]
+cpp-tsan *ARGS:
+    set -euo pipefail
+    out="$HFT_BUILD_DIR/cpp-tsan"; mkdir -p "$out"
+    echo 'int main() {}' | c++ -fsanitize=thread -x c++ - -o "$out/probe"
+    if ! msg=$(setarch -R "$out/probe" 2>&1); then
+      echo "$msg"
+      grep -q 'unsupported VMA range' <<< "$msg" || { echo "cpp-tsan: ThreadSanitizer does not start"; exit 1; }
+      echo "cpp-tsan: NOT RUN, ThreadSanitizer does not support this kernel's address size"; exit 0
+    fi
+    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DHFT_TSAN=ON
+    cmake --build "$out/cmake" -j "$(nproc)" --target hft_thread_tests hft_tsan_tests
+    setarch -R ctest --test-dir "$out/cmake/tests/thread" --no-tests=error --output-on-failure "$@"
+
 # Build NAME (under $HFT_BUILD_DIR) with build type TYPE and HFT_SANITIZE=SAN, generate the replay vectors, run ctest
 [private]
 [positional-arguments]
@@ -355,10 +375,10 @@ bench *ARGS:
       echo "bench: a benchmark failed its check (error_occurred in $out/results.json)"; exit 1
     fi
 
-# doctor + gen-check + lint + formal + test + cpp-san + cosim + test-long + coverage (the old coverage files deleted
-# first). `just cpp` is not in it: `just cosim` builds and runs the same tests.
+# doctor + gen-check + lint + formal + test + cpp-san + cpp-tsan + cosim + test-long + coverage (the old coverage files
+# deleted first). `just cpp` is not in it: `just cosim` builds and runs the same tests.
 [unix]
-ci: doctor gen-check lint formal coverage-clean test cpp-san cosim test-long (coverage "--strict")
+ci: doctor gen-check lint formal coverage-clean test cpp-san cpp-tsan cosim test-long (coverage "--strict")
 
 # ---------- Windows: forward Linux recipes to WSL ----------
 
@@ -521,6 +541,15 @@ cpp-san *ARGS:
     {{ wsl_run }}
     Invoke-Wsl just cpp-san @args; exit $LASTEXITCODE
 
+# The tests with several threads with ThreadSanitizer, in WSL
+[windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
+cpp-tsan *ARGS:
+    {{ wsl_run }}
+    Invoke-Wsl just cpp-tsan @args; exit $LASTEXITCODE
+
 # The benchmarks in WSL (arguments go to the benchmark)
 [windows]
 [positional-arguments]
@@ -530,7 +559,7 @@ bench *ARGS:
     {{ wsl_run }}
     Invoke-Wsl just bench @args; exit $LASTEXITCODE
 
-# doctor + gen-check + lint + formal + test + cpp-san + cosim + test-long + coverage in WSL
+# doctor + gen-check + lint + formal + test + cpp-san + cpp-tsan + cosim + test-long + coverage in WSL
 [windows]
 ci:
     wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just ci"
