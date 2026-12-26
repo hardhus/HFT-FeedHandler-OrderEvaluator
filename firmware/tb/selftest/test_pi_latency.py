@@ -206,7 +206,7 @@ def test_measure_runs_both_ways_and_undoes_it(pi: Pi):
     code, out = pi.run(*pi.measure("--entries", "50000", "--cpu", "0"))
     assert code == 0 and "undone and checked" in out, out
     # The script's CPUs come last: the program takes the last one given.
-    fixed = f"--entries 50000 --cpu 0 --lock --cpu 3 --writer-cpu 2 --json {pi.out}"
+    fixed = f"--repeat 10 --platform-ms 10000 --entries 50000 --cpu 0 --lock --cpu 3 --writer-cpu 2 --json {pi.out}"
     assert pi.runs() == [f"shared ondemand {fixed}/shared.json", f"isolated performance {fixed}/isolated.json"]
     assert pi.machine() == pi.before
 

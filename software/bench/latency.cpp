@@ -12,6 +12,8 @@
 //               entry costs in cache misses; once with a book that fits a 512 KiB cache, once not
 //   schedule    at 10, 50 and 80 % of the capacity, and at 50 % in bursts of 64: each entry's
 //               latency from the time it was due to the end of its step(), and step() alone
+//               ("undisturbed": without the entries a pause of either thread touched); and what
+//               stopped the two threads: interrupts, other threads on their CPUs
 //   hot thread  apps::HotThread instead of the bare loop: a turn without an entry, and its capacity
 //
 // The numbers are no gate. Exit 1 if a run's own check fails: an entry found the ring full (the
@@ -21,6 +23,7 @@
 #include <sched.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -38,6 +41,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -66,11 +70,13 @@ namespace apps = hft::apps;
 
 constexpr unsigned kLog2 = 16;  // the ring: 65 536 entries
 constexpr uint32_t kMboxSpace = 16;
-constexpr uint64_t kGap = 1000;  // ns: a longer time between two clock reads is a gap
+constexpr uint64_t kGap = 1000;    // ns: a longer time between two clock reads is a gap
+constexpr uint64_t kPause = 2000;  // ns: in a run, where a step() may take over 1 us itself
 
 struct Options {
   std::size_t entries = 1'000'000;  // per run
   uint64_t platform_ms = 1000;
+  uint64_t repeat = 1;  // of each schedule
   std::size_t symbols = 1;
   std::optional<unsigned> cpu;         // of the reader
   std::optional<unsigned> writer_cpu;  // of the writer
@@ -213,11 +219,45 @@ struct Rig {
   Day day;
 };
 
+// What kept a thread from its work during a run.
+struct Disturbance {
+  Pauses pauses{.threshold = kPause};
+  std::vector<Interrupt> interrupts;  // on its CPU, if it is pinned
+  int64_t switched_out = 0;           // times another thread took the CPU
+};
+
+// Reads what the system counts, before and after the measured part. The calling thread's.
+class Watch {
+ public:
+  explicit Watch(std::optional<unsigned> cpu) : cpu_(cpu), before_(read()), switched_(switched()) {}
+  void into(Disturbance& d) const {
+    d.switched_out = switched() - switched_;
+    d.interrupts = since(before_, read());
+  }
+
+ private:
+  [[nodiscard]] std::vector<Interrupt> read() const {
+    if (!cpu_) return {};
+    std::ifstream in("/proc/interrupts");
+    return interrupts_of({std::istreambuf_iterator<char>(in), {}}, *cpu_);
+  }
+  static int64_t switched() {
+    rusage usage{};  // NOLINT(misc-include-cleaner): <sys/resource.h> is its documented header
+    getrusage(RUSAGE_THREAD, &usage);
+    return usage.ru_nivcsw;  // NOLINT(cppcoreguidelines-pro-type-union-access): glibc's own
+  }
+
+  std::optional<unsigned> cpu_;
+  std::vector<Interrupt> before_;
+  int64_t switched_;
+};
+
 struct Run {
   std::vector<uint64_t> done;     // when each measured entry's step() was over, from the start
   std::vector<uint64_t> service;  // step() alone
   std::vector<uint64_t> written;  // when the writer had it in the ring
   uint64_t full = 0;              // entries that were due and found no room
+  Disturbance reader, writer;
   std::optional<uint64_t> l1_misses, llc_misses;
 
   [[nodiscard]] double ns_per_entry() const {
@@ -241,26 +281,34 @@ void spin(const Meeting& m, Pred pred) {
 }
 
 void write_entries(LatencyDevice& dev, const Stream& s, const std::optional<Schedule>& schedule,
-                   Meeting& m, Run& run) {
+                   Meeting& m, Run& run, std::optional<unsigned> cpu) {
   const std::span entries(s.entries);
   for (const hft::Entry& e : entries.first(s.warm)) {
     spin(m, [&] { return dev.room(); });
     dev.write(e);
   }
   spin(m, [&] { return m.warm.load(std::memory_order_acquire); });
+  const Watch watch(cpu);
   const uint64_t start = now() + 100'000;
   m.start.store(start, std::memory_order_release);
   spin(m, [&] { return now() >= start; });
+  Pauses pauses = run.writer.pauses;  // its own copy: the two threads' counts share a cache line
+  pauses.last = now();
   for (std::size_t k = 0; k < run.written.size(); ++k) {
     if (schedule) {
       const uint64_t due = start + schedule->due(k);
-      spin(m, [&] { return now() >= due; });
+      spin(m, [&] {
+        pauses.at(now());
+        return pauses.last >= due;
+      });
       if (!dev.room()) ++run.full;
     }
     spin(m, [&] { return dev.room(); });
     dev.write(entries[s.warm + k]);
     if (schedule) run.written[k] = now() - start;
   }
+  watch.into(run.writer);
+  run.writer.pauses = pauses;
 }
 
 void take(apps::Loop& loop, const Meeting& m) {
@@ -271,19 +319,24 @@ void take(apps::Loop& loop, const Meeting& m) {
   });
 }
 
-void read_entries(apps::Loop& loop, const Stream& s, Meeting& m, Run& run) {
+void read_entries(apps::Loop& loop, const Stream& s, Meeting& m, Run& run,
+                  std::optional<unsigned> cpu) {
   const Counter l1(PERF_TYPE_HW_CACHE, cache_misses(PERF_COUNT_HW_CACHE_L1D));
   const Counter llc = last_level_misses();
   for (std::size_t i = 0; i < s.warm; ++i) take(loop, m);
+  const Watch watch(cpu);
   m.warm.store(true, std::memory_order_release);
   uint64_t start = 0;
   spin(m, [&] { return (start = m.start.load(std::memory_order_acquire)) != 0; });
   l1.start();
   llc.start();
+  Pauses pauses = run.reader.pauses;  // its own copy, as the writer's
+  pauses.last = now();
   for (std::size_t k = 0; k < run.done.size();) {
     const uint64_t before = now();
     const auto r = loop.step();
     const uint64_t after = now();
+    pauses.at(after);
     if (!r) fail(hft::to_string(r.error()));
     if (*r) {
       run.done[k] = after - start;
@@ -295,6 +348,8 @@ void read_entries(apps::Loop& loop, const Stream& s, Meeting& m, Run& run) {
   }
   run.l1_misses = l1.stop();
   run.llc_misses = llc.stop();
+  watch.into(run.reader);
+  run.reader.pauses = pauses;
 }
 
 // f, and the other thread told if it failed.
@@ -325,11 +380,11 @@ Run play(Rig& rig, const Stream& s, const std::optional<Schedule>& schedule, con
   Meeting m;
   Task reader(guarded(m, [&] {
     pin(o.cpu);
-    read_entries(*rig.day.loop, s, m, run);
+    read_entries(*rig.day.loop, s, m, run, o.cpu);
   }));
   Task writer(guarded(m, [&] {
     pin(o.writer_cpu);
-    write_entries(rig.dev, s, schedule, m, run);
+    write_entries(rig.dev, s, schedule, m, run, o.writer_cpu);
   }));
   // The reader's error first: the writer's may only say that the reader failed.
   std::exception_ptr error;
@@ -406,8 +461,7 @@ Hot play_hot(Rig& rig, const Stream& s, const Options& o) {
 
 struct Platform {
   double read = 0;  // ns between two clock reads, on average
-  uint64_t gaps = 0;
-  uint64_t max = 0;
+  Pauses gaps{.threshold = kGap};
   double seconds = 0;
 };
 
@@ -418,16 +472,13 @@ Platform platform(const Options& o) {
     const uint64_t start = now();
     const uint64_t end = start + (o.platform_ms * 1'000'000);
     uint64_t reads = 0;
-    uint64_t last = start;
-    while (last < end) {
-      const uint64_t t = now();
-      p.gaps += t - last > kGap ? 1 : 0;
-      p.max = std::max(p.max, t - last);
-      last = t;
+    p.gaps.last = start;
+    while (p.gaps.last < end) {
+      p.gaps.at(now());
       ++reads;
     }
-    p.seconds = static_cast<double>(last - start) / 1e9;
-    p.read = static_cast<double>(last - start) / static_cast<double>(reads);
+    p.seconds = static_cast<double>(p.gaps.last - start) / 1e9;
+    p.read = static_cast<double>(p.gaps.last - start) / static_cast<double>(reads);
   });
   task.join();
   return p;
@@ -480,17 +531,76 @@ double report_capacity(Report& out, const std::string& name, const Run& run) {
   return run.ns_per_entry();
 }
 
-void report_schedule(Report& out, const std::string& name, const Schedule& schedule, Run run) {
-  const uint64_t backlog = max_backlog(run.done, schedule);
-  for (std::size_t k = 0; k < run.done.size(); ++k) {
-    run.done[k] -= schedule.due(k);
-    run.written[k] -= schedule.due(k);
+// The runs of one schedule together.
+struct Pool {
+  std::vector<uint64_t> latency, undisturbed, service, late;
+  uint64_t backlog = 0;
+  Disturbance reader, writer;
+
+  explicit Pool(std::size_t entries) {
+    for (auto* v : {&latency, &undisturbed, &service, &late}) v->reserve(entries);
   }
-  out.row(name + " latency", percentiles(std::move(run.done)));
-  out.row(name + " step", percentiles(std::move(run.service)));
-  out.row(name + " writer late", percentiles(std::move(run.written)));
-  say(std::format("{:<28} {} entries at most", name + " backlog", backlog));
-  out.value(name + " backlog", std::to_string(backlog));
+
+  void add(const Run& run, const Schedule& schedule) {
+    backlog = std::max(backlog, max_backlog(run.done, schedule));
+    for (std::size_t k = 0; k < run.done.size(); ++k) {
+      latency.push_back(run.done[k] - schedule.due(k));
+      late.push_back(run.written[k] - schedule.due(k));
+    }
+    service.insert(service.end(), run.service.begin(), run.service.end());
+    const auto free = hft::bench::undisturbed(run.written, run.done, run.service, schedule, kPause);
+    undisturbed.insert(undisturbed.end(), free.begin(), free.end());
+    add(reader, run.reader);
+    add(writer, run.writer);
+  }
+
+ private:
+  static void add(Disturbance& sum, const Disturbance& d) {
+    sum.pauses.count += d.pauses.count;
+    sum.pauses.longest = std::max(sum.pauses.longest, d.pauses.longest);
+    sum.switched_out += d.switched_out;
+    for (const Interrupt& i : d.interrupts) {
+      const auto it = std::ranges::find(sum.interrupts, i.name, &Interrupt::name);
+      if (it == sum.interrupts.end()) {
+        sum.interrupts.push_back(i);
+      } else {
+        it->count += i.count;
+      }
+    }
+  }
+};
+
+void report_disturbance(Report& out, const std::string& name, const Disturbance& d, bool pinned) {
+  std::string text;
+  std::string json;
+  for (const Interrupt& i : d.interrupts) {
+    text += std::format("{}{} {}", text.empty() ? "" : ", ", i.count, i.name);
+    json += std::format("{}\"{}\": {}", json.empty() ? "" : ", ", i.name, i.count);
+  }
+  if (!pinned) text = "not measured (not pinned)";
+  say(
+      std::format("{:<28} {} pauses over {} ns, the longest {} ns; another thread ran {} times; "
+                  "interrupts: {}",
+                  name, d.pauses.count, kPause, d.pauses.longest, d.switched_out,
+                  text.empty() ? "none" : text));
+  out.value(name, std::format(R"({{"pauses": {}, "longest": {}, "switched_out": {}, )"
+                              R"("interrupts": {}}})",
+                              d.pauses.count, d.pauses.longest, d.switched_out,
+                              pinned ? "{" + json + "}" : "null"));
+}
+
+void report_schedule(Report& out, const std::string& name, Pool pool, const Options& o) {
+  const double share = 100.0 * static_cast<double>(pool.undisturbed.size()) /
+                       static_cast<double>(pool.latency.size());
+  out.row(name + " latency", percentiles(std::move(pool.latency)));
+  out.row(name + " undisturbed", percentiles(std::move(pool.undisturbed)));
+  out.row(name + " step", percentiles(std::move(pool.service)));
+  out.row(name + " writer late", percentiles(std::move(pool.late)));
+  say(std::format("{:<28} {} entries at most; {:.2f} % of the entries undisturbed",
+                  name + " backlog", pool.backlog, share));
+  out.value(name + " backlog", std::to_string(pool.backlog));
+  report_disturbance(out, name + " reader", pool.reader, o.cpu.has_value());
+  report_disturbance(out, name + " writer", pool.writer, o.writer_cpu.has_value());
 }
 
 void measure(const Options& o) {
@@ -502,16 +612,17 @@ void measure(const Options& o) {
   pin(o.writer_cpu);
   Report out;
   out.value("entries", std::to_string(o.entries));
+  out.value("repeat", std::to_string(o.repeat));
   out.value("symbols", std::to_string(o.symbols));
 
   const Platform p = platform(o);
-  say(
-      std::format("{:<28} {:.1f} ns per clock read; {:.0f} gaps over 1 us a second, the longest "
-                  "{} ns",
-                  "platform", p.read, static_cast<double>(p.gaps) / p.seconds, p.max));
+  say(std::format(
+      "{:<28} {:.1f} ns per clock read; {:.0f} gaps over 1 us a second, the longest "
+      "{} ns",
+      "platform", p.read, static_cast<double>(p.gaps.count) / p.seconds, p.gaps.longest));
   out.value("platform",
             std::format(R"({{"clock_read": {:.1f}, "gaps_per_second": {:.0f}, "max": {}}})", p.read,
-                        static_cast<double>(p.gaps) / p.seconds, p.max));
+                        static_cast<double>(p.gaps.count) / p.seconds, p.gaps.longest));
   {
     // 25 live orders per locate: the order table is 192 KiB.
     constexpr std::size_t kSmallLive = kLive / 16;
@@ -536,7 +647,9 @@ void measure(const Options& o) {
         .burst = l.burst};
     const std::string name = std::format("{}%{}", l.percent, l.burst == 1 ? "" : " bursts");
     out.value(name + " rate", std::to_string(schedule.rate));
-    report_schedule(out, name, schedule, play(rig, s, schedule, o));
+    Pool pool(o.entries * o.repeat);
+    for (uint64_t i = 0; i < o.repeat; ++i) pool.add(play(rig, s, schedule, o), schedule);
+    report_schedule(out, name, std::move(pool), o);
   }
 
   const Hot hot = play_hot(rig, s, o);
@@ -548,7 +661,8 @@ void measure(const Options& o) {
 }
 
 constexpr const char* kUsage =
-    "hft_latency [--entries N] [--platform-ms N] [--symbols N] [--cpu N] [--writer-cpu N] [--lock] "
+    "hft_latency [--entries N] [--platform-ms N] [--repeat N] [--symbols N] [--cpu N] "
+    "[--writer-cpu N] [--lock] "
     "[--json FILE]\n";
 
 template <class T>
@@ -575,6 +689,8 @@ Options parse(std::span<char* const> args) {
       o.entries = number<std::size_t>(value, 50'000, 10'000'000);
     } else if (name == "--platform-ms") {
       o.platform_ms = number<uint64_t>(value, 1, 60'000);
+    } else if (name == "--repeat") {
+      o.repeat = number<uint64_t>(value, 1, 100);
     } else if (name == "--symbols") {
       o.symbols = number<std::size_t>(value, 1, kLocates);
     } else if (name == "--cpu") {

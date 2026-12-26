@@ -19,7 +19,7 @@ set -uo pipefail
 
 readonly CPUS=2-3 SYSTEM_CPUS=0-1 ALL_CPUS=0-3 WRITER_CPU=2 HOT_CPU=3
 readonly HOLD_S=10 MEASURE_S=300                         # the unit's time limits
-readonly LOCK_LIMIT=512M                                 # what the program may lock in memory (mlockall)
+readonly LOCK_LIMIT=1G                                   # what the program may lock in memory (mlockall)
 readonly MAX_TEMP=70000 MIN_FREE_KB=1500000              # start only below 70 degrees and with 1.5 GB free
 readonly UNIT=hft-latency.service
 
@@ -165,7 +165,9 @@ unit() {
   fi
   local prog=$1 out=$2 failed=0
   shift 2
-  # The user's arguments first: these CPUs and files are not theirs to change.
+  # Many runs: one in ten thousand has to be more than a handful. The user's arguments after that, and last what is
+  # not theirs to change.
+  set -- --repeat 10 --platform-ms 10000 "$@"
   local fixed=(--lock --cpu "$HOT_CPU" --writer-cpu "$WRITER_CPU")
   say "== as the machine is (governor $(cut -d' ' -f2 "$state/governors" | sort -u | xargs)), threads on CPUs $CPUS"
   (run_as "$uid" "$gid" "$prog" "$@" "${fixed[@]}" --json "$out/shared.json") || {
