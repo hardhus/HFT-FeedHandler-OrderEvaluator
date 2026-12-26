@@ -1,7 +1,8 @@
 // The ThreadSanitizer build's own test (audit/25 S1): a race must stop the program. The racing
 // access is a fixed-size memcpy, as in EventRing::poll(): GCC expands it inline without telling
-// ThreadSanitizer, unless the build has -fno-builtin (audit/25 finding B7). Without the flag this
-// test fails, and a clean run of the others would prove nothing about such copies.
+// ThreadSanitizer, unless the build has -fno-builtin (audit/25 finding B7) and no _FORTIFY_SOURCE,
+// which Ubuntu's GCC turns on by itself. In a build that gets this wrong the test fails: a clean
+// run of the others would prove nothing about such copies there.
 #include <gtest/gtest.h>
 
 #include <array>

@@ -35,8 +35,9 @@ endif()
 
 # The ThreadSanitizer build (audit/25 S1): every target, GoogleTest included. -fno-builtin: GCC expands a memcpy of a
 # fixed size inline and ThreadSanitizer does not see that access; as a call it does (tests/thread/tsan_test.cpp).
+# -U_FORTIFY_SOURCE: Ubuntu's GCC defines it by itself, and its memcpy is a builtin that -fno-builtin does not reach.
 if(HFT_TSAN)
-  add_compile_options(-fsanitize=thread -fno-builtin -fno-omit-frame-pointer)
+  add_compile_options(-fsanitize=thread -fno-builtin -U_FORTIFY_SOURCE -fno-omit-frame-pointer)
   add_link_options(-fsanitize=thread)
 endif()
 
