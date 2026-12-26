@@ -2,7 +2,9 @@
 // 128 bytes. Anonymous mmap: zeroed, aligned to the page (4 KiB or more; host rule 1 asks 4 KiB),
 // and every page faulted in at creation (MAP_POPULATE), so the ring's first pass takes no page
 // fault. The test devices (ReplayDevice, SimDevice) and the benchmarks hold their ring here, so
-// entries sit on cache lines as they will on a board. Hugepages are C6's (audit/18).
+// entries sit on cache lines as they will on a board. Normal pages: the ring is read in
+// order, so huge ones are not expected to help it (audit/25 B2); the book's tables have them
+// (hft/pages.hpp).
 #pragma once
 
 #include <cstddef>

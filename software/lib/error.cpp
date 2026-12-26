@@ -114,6 +114,10 @@ std::string to_string(const Error& e) {
     case Error::Code::kNoMemory:
       return std::format("{} MiB could not be allocated ({}, code {})", e.value,
                          capacity_of(e.addr), std::to_underlying(e.code));
+    case Error::Code::kNoHugePages:
+      return std::format("no huge pages (errno {}: {}; {}, code {})", e.value,
+                         std::generic_category().message(static_cast<int>(e.value)),
+                         capacity_of(e.addr), std::to_underlying(e.code));
     case Error::Code::kBookCapacity:
       return std::format("add did not fit the book (entry {}, locate {}, code {})", e.addr, e.value,
                          std::to_underlying(e.code));

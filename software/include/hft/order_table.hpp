@@ -16,10 +16,10 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <utility>
 
 #include "hft/error.hpp"
+#include "hft/pages.hpp"
 
 namespace hft {
 
@@ -51,7 +51,8 @@ class OrderTable {
 
   // A table for up to max_orders orders (1..kMaxOrders): kBadCapacity (addr 0, value max_orders)
   // outside; kNoMemory (addr 0, value: the MiB asked) if the slots cannot be allocated.
-  static Result<OrderTable> create(std::size_t max_orders);
+  // kNoHugePages: see hft/pages.hpp.
+  static Result<OrderTable> create(std::size_t max_orders, Pages pages = Pages::kNormal);
 
   OrderTable() = default;  // no slots: holds nothing, every insert is kFull
   OrderTable(OrderTable&&) noexcept = default;
@@ -87,6 +88,7 @@ class OrderTable {
   [[nodiscard]] std::size_t size() const { return size_; }
   [[nodiscard]] std::size_t max_orders() const { return max_orders_; }
   [[nodiscard]] std::size_t slots() const { return mask_ == 0 ? 0 : mask_ + 1; }
+  [[nodiscard]] std::size_t huge_bytes() const { return slots_.get_deleter().mapped; }
 
   // For tests and the benchmark: the slot a reference hashes to, and the reference in a slot (0:
   // empty).
@@ -102,7 +104,7 @@ class OrderTable {
     Order order;
   };
   static_assert(sizeof(Slot) == 24);
-  using Slots = std::unique_ptr<Slot[]>;  // NOLINT(*-avoid-c-arrays): sized at create()
+  using Slots = PageArray<Slot>;
 
   OrderTable(Slots slots, std::size_t n_slots, std::size_t max_orders)
       : slots_(std::move(slots)),

@@ -27,12 +27,14 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "book_lines.hpp"
 #include "hft/book.hpp"
 #include "hft/error.hpp"
 #include "hft/event_ring.hpp"
+#include "hft/pages.hpp"
 #include "replay_device.hpp"
 #include "replay_script.hpp"
 #include "vectors.hpp"
@@ -155,11 +157,13 @@ class Timed {
   uint64_t slow_ = 0;
 };
 
-int run(const std::filesystem::path& path) {
+int run(const std::filesystem::path& path, hft::Pages pages) {
   const auto t0 = std::chrono::steady_clock::now();
   const Plan plan = read_plan(path);
-  auto book = hft::Book::create(
-      {.locates = plan.book.locates, .levels = plan.book.levels, .orders = plan.book.orders});
+  auto book = hft::Book::create({.locates = plan.book.locates,
+                                 .levels = plan.book.levels,
+                                 .orders = plan.book.orders,
+                                 .pages = pages});
   if (!book) throw Error("Book::create: " + to_string(book.error()));
   const std::size_t slots = plan.script.ring_bytes / hft::replay::kEntryBytes;
   hft::ReplayDevice dev(plan.script, kPace);  // a copy: small, its entries are in the ring_file
@@ -200,6 +204,7 @@ int run(const std::filesystem::path& path) {
       "{} orders; peak RSS {} MiB",
       sum.orders, sum.levels, sum.digest, plan.book.locates.size(), plan.book.levels,
       plan.book.orders, peak_rss_mib());
+  std::println("{} MiB in huge pages", book->huge_bytes() >> 20U);
   std::println("{}", timed.figures(plan.total));
   return 0;
 }
@@ -210,11 +215,11 @@ int run(const std::filesystem::path& path) {
 // Nothing escapes it: the handlers write with fputs, which does not throw.
 int main(int argc, char** argv) {  // NOLINT(misc-const-correctness)
   try {
-    if (argc != 2) {
-      std::println(stderr, "usage: hft_book_real <script>");
+    if (argc != 2 && (argc != 3 || std::string_view(argv[2]) != "huge")) {
+      std::println(stderr, "usage: hft_book_real <script> [huge]");
       return 2;
     }
-    return run(argv[1]);
+    return run(argv[1], argc == 3 ? hft::Pages::kHuge : hft::Pages::kNormal);
   } catch (const std::exception& ex) {
     std::fputs("hft_book_real: ", stderr);
     std::fputs(ex.what(), stderr);

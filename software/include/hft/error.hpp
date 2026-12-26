@@ -52,6 +52,9 @@ struct Error {
     // side's levels; value = the capacity asked, at most 0xFFFFFFFF).
     kBadCapacity,
     kNoMemory,  // a book structure could not be allocated (addr as kBadCapacity, value = the MiB)
+    // Pages::kHuge asked and the kernel did not give them all (addr as kBadCapacity, value =
+    // errno).
+    kNoHugePages,
     // An add that did not fit the book (Book::on_entry; addr = the entry's ring_idx, value = the
     // locate); not kept.
     kBookCapacity,

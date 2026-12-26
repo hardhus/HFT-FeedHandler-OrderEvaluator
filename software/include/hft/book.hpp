@@ -62,6 +62,7 @@
 #include "hft/event_ring.hpp"
 #include "hft/itch.hpp"
 #include "hft/order_table.hpp"
+#include "hft/pages.hpp"
 
 namespace hft {
 
@@ -94,6 +95,7 @@ struct Level {
   uint64_t shares = 0;
   friend bool operator==(const Level&, const Level&) = default;
 };
+static_assert(sizeof(Level) == 16, "four levels in a cache line");
 
 struct Event {
   enum class Kind : uint8_t {
@@ -143,6 +145,7 @@ struct BookOptions {
   std::span<const uint16_t> locates;  // the booked locates; repeats are harmless
   std::size_t levels = 0;             // per side of one locate, 1..book::kMaxLevels
   std::size_t orders = 0;             // in the table, 1..OrderTable::kMaxOrders
+  Pages pages = Pages::kNormal;       // of the orders and the levels (hft/pages.hpp)
 };
 
 class Book {
@@ -152,7 +155,7 @@ class Book {
 
   // kBadCapacity (addr 1, value levels) for levels outside 1..kMaxLevels; OrderTable::create's
   // errors for orders (their addr is 0); kNoMemory (addr 1, value: the MiB asked) if the levels
-  // cannot be allocated.
+  // cannot be allocated; kNoHugePages (addr 0 or 1) for Pages::kHuge.
   static Result<Book> create(const BookOptions& options);
 
   Book(Book&&) noexcept = default;
@@ -178,6 +181,10 @@ class Book {
   [[nodiscard]] bool booked(uint16_t locate) const { return slot_[locate] != kNoSlot; }
   // Booked locates, each holding 2 * levels levels of 16 bytes (the memory S6 measures).
   [[nodiscard]] std::size_t booked_count() const { return booked_; }
+  // In huge pages: 0 with Pages::kNormal.
+  [[nodiscard]] std::size_t huge_bytes() const {
+    return table_.huge_bytes() + pool_.get_deleter().mapped;
+  }
 
   [[nodiscard]] const std::optional<book::Unreliable>& unreliable() const { return unreliable_; }
   [[nodiscard]] bool partial() const { return partial_; }
@@ -207,7 +214,7 @@ class Book {
     std::optional<Level> before;
   };
 
-  using Levels = std::unique_ptr<Level[]>;    // NOLINT(*-avoid-c-arrays): sized at create()
+  using Levels = PageArray<Level>;
   using Words = std::unique_ptr<uint32_t[]>;  // NOLINT(*-avoid-c-arrays): sized at create()
 
   Book(Levels pool, Words used, Words slot, std::size_t booked, std::size_t levels,

@@ -1,7 +1,7 @@
 # libhft (audit/17 section 2, audit/20): the host library. Its interfaces are in include/hft/; errors return as
 # hft::Error, never as exceptions (audit/17 section 4).
 add_library(hft STATIC book.cpp config.cpp csr.cpp driver.cpp error.cpp event_ring.cpp order_gateway.cpp order_table.cpp
-            ring_region.cpp)
+            pages.cpp ring_region.cpp)
 target_link_libraries(hft PUBLIC hft_headers)
 target_compile_options(hft PRIVATE ${HFT_WARNINGS})
 

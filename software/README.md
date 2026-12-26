@@ -167,7 +167,8 @@ it cannot be checked without a board (audit/21 B2).
 
 `hft::RingRegion` maps the ring memory: anonymous `mmap`, zeroed, page aligned (host rule 1 asks 4 KiB), every page
 faulted in at creation. The test devices and the benchmarks hold their ring in one, so entries sit on cache lines as
-they will on a board. Hugepages come with the hot path work (C6).
+they will on a board. The ring stays in normal pages; the book's order table and levels can be put in huge ones
+(`BookOptions::pages`, x86-64: the Pi 5's kernel has none), and asked for and not had is an error.
 
 Errors are values: `hft::Result<T>` is `std::expected<T, hft::Error>`, and an `Error` names its kind, the register
 and the value read. The library throws nothing.

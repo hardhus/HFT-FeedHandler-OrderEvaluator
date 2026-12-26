@@ -18,6 +18,7 @@
 #include "hft/event_ring.hpp"
 #include "hft/itch.hpp"
 #include "hft/order_table.hpp"
+#include "hft/pages.hpp"
 
 namespace hft {
 
@@ -47,7 +48,7 @@ Result<Book> Book::create(const BookOptions& options) {
               .addr = kLevelsAddr,
               .value = static_cast<uint32_t>(std::min<std::size_t>(options.levels, UINT32_MAX))});
   }
-  auto table = OrderTable::create(options.orders);
+  auto table = OrderTable::create(options.orders, options.pages);
   if (!table) return std::unexpected(table.error());        // addr 0: the orders
   Words slot(new (std::nothrow) uint32_t[book::kLocates]);  // NOLINT(*-avoid-c-arrays)
   if (!slot) {
@@ -59,17 +60,13 @@ Result<Book> Book::create(const BookOptions& options) {
     if (slot[loc] == kNoSlot) slot[loc] = n++;
   }
   const std::size_t sides = std::size_t{2} * n;  // none booked: empty arrays, never read
-  // Value-initialized: every page written now rather than on the hot path.
-  Levels pool(new (std::nothrow) Level[sides * options.levels]());  // NOLINT(*-avoid-c-arrays)
-  Words used(new (std::nothrow) uint32_t[sides]());                 // NOLINT(*-avoid-c-arrays)
-  if (!pool || !used) {
-    constexpr std::size_t kMiB = std::size_t{1} << 20;
-    return std::unexpected(
-        Error{.code = Error::Code::kNoMemory,
-              .addr = kLevelsAddr,
-              .value = static_cast<uint32_t>(sides * options.levels * sizeof(Level) / kMiB)});
+  auto pool = make_page_array<Level>(sides * options.levels, options.pages, kLevelsAddr);
+  if (!pool) return std::unexpected(pool.error());
+  Words used(new (std::nothrow) uint32_t[sides]());  // NOLINT(*-avoid-c-arrays)
+  if (!used) {
+    return std::unexpected(Error{.code = Error::Code::kNoMemory, .addr = kLevelsAddr, .value = 1});
   }
-  return Book(std::move(pool), std::move(used), std::move(slot), n, options.levels,
+  return Book(*std::move(pool), std::move(used), std::move(slot), n, options.levels,
               std::move(*table));
 }
 

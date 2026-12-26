@@ -5,15 +5,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <memory>
-#include <new>
 #include <utility>
 
 #include "hft/error.hpp"
+#include "hft/pages.hpp"
 
 namespace hft {
 
-Result<OrderTable> OrderTable::create(std::size_t max_orders) {
+Result<OrderTable> OrderTable::create(std::size_t max_orders, Pages pages) {
   const std::size_t n = slots_for(max_orders);
   if (n == 0) {
     return std::unexpected(
@@ -21,15 +20,9 @@ Result<OrderTable> OrderTable::create(std::size_t max_orders) {
               .addr = 0,
               .value = static_cast<uint32_t>(std::min<std::size_t>(max_orders, UINT32_MAX))});
   }
-  // Value-initialized: every slot empty, every page written now rather than on the hot path.
-  Slots slots(new (std::nothrow) Slot[n]());  // NOLINT(*-avoid-c-arrays): sized here
-  if (!slots) {
-    constexpr std::size_t kMiB = std::size_t{1} << 20;
-    return std::unexpected(Error{.code = Error::Code::kNoMemory,
-                                 .addr = 0,
-                                 .value = static_cast<uint32_t>(n * sizeof(Slot) / kMiB)});
-  }
-  return OrderTable(std::move(slots), n, max_orders);
+  auto slots = make_page_array<Slot>(n, pages, 0);
+  if (!slots) return std::unexpected(slots.error());
+  return OrderTable(*std::move(slots), n, max_orders);
 }
 
 // Backward-shift deletion: after the hole at i, each entry of the run moves back into the hole
