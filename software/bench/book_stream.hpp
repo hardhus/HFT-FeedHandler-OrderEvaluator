@@ -79,7 +79,7 @@ struct Live {
 // Makes entries and keeps the live orders they leave, so every reference it uses is live.
 class Gen {
  public:
-  explicit Gen(const Distances& dist) : dist_(&dist) {}
+  explicit Gen(const Distances& dist, std::size_t live = kLive) : dist_(&dist), target_(live) {}
 
   [[nodiscard]] std::size_t made() const { return out_.size(); }
   [[nodiscard]] const std::vector<Live>& live() const { return live_; }
@@ -157,11 +157,11 @@ class Gen {
     o = {.ref = next_ref_++, .locate = o.locate, .side = o.side, .price = price, .shares = shares};
   }
 
-  // One message of the mix, the live count kept near kLive.
+  // One message of the mix, the live count kept near the target.
   void step(const Mix& m) {
     int r = static_cast<int>(below(1000));
-    if (live_.size() < kLive * 9 / 10) r = 0;                    // an add
-    if (live_.size() > kLive * 11 / 10 && r < m.add) r = m.add;  // a delete
+    if (live_.size() < target_ * 9 / 10) r = 0;                    // an add
+    if (live_.size() > target_ * 11 / 10 && r < m.add) r = m.add;  // a delete
     if (r < m.add || live_.empty()) {
       add_random();
       return;
@@ -206,6 +206,7 @@ class Gen {
   }
 
   const Distances* dist_;
+  std::size_t target_;  // live orders
   std::vector<Entry> out_;
   std::vector<Live> live_;
   // NOLINTNEXTLINE(bugprone-random-generator-seed): reproducible on purpose

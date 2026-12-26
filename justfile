@@ -375,6 +375,19 @@ bench *ARGS:
       echo "bench: a benchmark failed its check (error_occurred in $out/results.json)"; exit 1
     fi
 
+# The latency of the host's chain as a distribution (software/bench/latency.cpp), built in Release in the benchmarks'
+# directory; the numbers also in $HFT_BUILD_DIR/bench/latency.json. Fails if a run's own check does. Arguments go to the
+# program (e.g. --cpu 3 --writer-cpu 2). Not in `just ci`: a short run is a ctest there.
+[positional-arguments]
+[script("bash")]
+[unix]
+cpp-latency *ARGS:
+    set -euo pipefail
+    out="$HFT_BUILD_DIR/bench"
+    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_SANITIZE=OFF -DHFT_COSIM=OFF
+    cmake --build "$out/cmake" -j "$(nproc)" --target hft_latency
+    "$out/cmake/bench/hft_latency" --json "$out/latency.json" "$@"
+
 # doctor + gen-check + lint + formal + test + cpp-san + cpp-tsan + cosim + test-long + coverage (the old coverage files
 # deleted first). `just cpp` is not in it: `just cosim` builds and runs the same tests.
 [unix]
@@ -558,6 +571,15 @@ cpp-tsan *ARGS:
 bench *ARGS:
     {{ wsl_run }}
     Invoke-Wsl just bench @args; exit $LASTEXITCODE
+
+# The latency program in WSL (arguments go to the program)
+[windows]
+[positional-arguments]
+[script("powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
+cpp-latency *ARGS:
+    {{ wsl_run }}
+    Invoke-Wsl just cpp-latency @args; exit $LASTEXITCODE
 
 # doctor + gen-check + lint + formal + test + cpp-san + cpp-tsan + cosim + test-long + coverage in WSL
 [windows]
