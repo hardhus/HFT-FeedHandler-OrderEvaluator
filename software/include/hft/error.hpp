@@ -33,6 +33,7 @@ struct Error {
                       // with none begun (addr of RING_DONE_IDX, the index; 0xFFFFFFFF: none), or
                       // after_reset() with an entry still to read (addr of CONS_IDX, the index)
     kUserrefStale,  // set_kill(false) after a reset with no fresh UserRefNum (addr of RISK_CTRL, 0)
+    kEmergencyKilled,   // set_kill(false) or load() after emergency_kill() (addr of RISK_CTRL, 0)
     kUserrefExhausted,  // after_reset(): the next safe UserRefNum is above 2^32 - 1 (addr of
                         // TX_USERREF_NEXT, the largest UserRefNum seen)
     // A ring entry with both phases in that breaks a check (EventRing; addr = the low 32 bits of

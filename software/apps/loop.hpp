@@ -69,7 +69,8 @@ class Loop {
   // kill = 0, then every strategy that is not stopped goes on. The Driver's errors (kUserrefStale)
   // leave them paused.
   Result<void> resume();
-  // The operator's word that this symbol is open (TradingState::confirm_open()).
+  // The operator's word that this symbol is open (TradingState::confirm_open()); refused
+  // (kEmergencyKilled) after Driver::emergency_kill().
   Result<void> confirm_open(std::size_t symbol);
 
   // Settles every order whose fate the ring did not tell (OrderGateway::reconcile_begin()): pauses

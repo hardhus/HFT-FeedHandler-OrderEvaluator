@@ -25,6 +25,13 @@ class Device {
 
   // 32-bit CSR access at a byte address of the map (software/include/gen/hft_csr.h). Reads are for
   // the slow path only (bring-up, snapshots, health checks).
+  //
+  // One thread makes the calls, with two exceptions another thread may make at any time: the read
+  // of RESET_SEEN and Driver::emergency_kill()'s write of RISK_CTRL. For that write a device orders
+  // memory as Linux's writel() and readl() do: what a thread stored before a csr_write32() is
+  // visible once the core has the write, and a csr_read32() returns after the core has every
+  // earlier write of its thread and before the thread's later loads are made. The test devices
+  // that are used from one thread (ReplayDevice, SimDevice) promise nothing of this.
   virtual void csr_write32(uint32_t addr, uint32_t value) = 0;
   virtual uint32_t csr_read32(uint32_t addr) = 0;
 

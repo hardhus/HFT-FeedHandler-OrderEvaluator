@@ -152,5 +152,21 @@ TEST_F(LoopReload, StaysPausedWithAStaleUserRef) {
   EXPECT_EQ(loop_.error(), std::nullopt) << "not permanent: after_reset() and a load settle it";
 }
 
+// Nothing opens the path again after the emergency kill; the strategies stay paused.
+TEST_F(LoopReload, NothingGoesOnAfterAnEmergencyKill) {
+  ASSERT_TRUE(loop_.start().has_value());
+  driver_.emergency_kill();
+  ASSERT_TRUE(loop_.stop().has_value());
+  EXPECT_CALL(dev_, csr_write32(csr::kRiskCtrl.addr(), 0)).Times(0);
+  for (const auto& r : {loop_.resume(), loop_.confirm_open(0)}) {
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, Error::Code::kEmergencyKilled);
+  }
+  EXPECT_EQ(runs(), kPaused);
+  EXPECT_FALSE(symbols_.at(0).state.is_open());
+  EXPECT_EQ(loop_.error(), std::nullopt);
+  EXPECT_TRUE(loop_.step().has_value()) << "the ring is still read";
+}
+
 }  // namespace
 }  // namespace hft::apps

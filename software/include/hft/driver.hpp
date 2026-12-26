@@ -27,8 +27,18 @@
 // ORDER_SENT entries, and the exchange ignores an order whose number is not above every earlier
 // one) unless OrderGateway::after_reset() gave a fresh one since the last load: while stale,
 // set_kill(false) fails with kUserrefStale and only set_userref_next() clears it.
+//
+// One thread owns the driver. The exceptions are emergency_kill() and emergency_killed(): another
+// thread may stop the core with them while the owner is stuck or in any other call. There is no way
+// back: from then on set_kill(false), and a load, fail with kEmergencyKilled; the process starts
+// again. The owner may be releasing kill at that very moment, so after each kill = 0 it reads a
+// register (the write has reached the core then) and looks at the flag once more, and writes
+// kill = 1 itself if it is set. emergency_kill() sets the flag before its own kill = 1, so
+// whichever of the two writes the core takes last, kill ends at 1 (device.hpp says what this asks
+// of a device).
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -98,6 +108,11 @@ class Driver {
   // (nothing written) while the UserRefNum is stale.
   Result<void> set_kill(bool on);
   Result<void> set_tx_en(bool on);
+  // Any thread (see above).
+  void emergency_kill();
+  [[nodiscard]] bool emergency_killed() const {
+    return emergency_killed_.load(std::memory_order_acquire);
+  }
   [[nodiscard]] bool killed() const { return killed_; }
   [[nodiscard]] bool tx_enabled() const { return tx_en_; }
   // The limits and RISK_COMMIT (it also refills the token bucket).
@@ -135,6 +150,8 @@ class Driver {
   // completes, takes it and is not stale. With an order path (after_reset() checks).
   void keep_fresh_userref(uint32_t value);
 
+  // kill = 1 and kEmergencyKilled if emergency_kill() was called; after a kill = 0 and a read.
+  Result<void> settle_kill();
   Result<void> check_ring_memory();
   Result<void> load_once(bool reload);
   void load_net();
@@ -157,6 +174,7 @@ class Driver {
   bool tx_en_ = true;
   bool fresh_userref_ = false;  // keep_fresh_userref() since the last load that completed
   bool userref_stale_ = false;
+  std::atomic<bool> emergency_killed_{false};
   std::optional<uint32_t> late_seq_;  // STATS_SEQ a timed-out snapshot request left unchanged
 };
 

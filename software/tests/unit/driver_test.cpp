@@ -641,6 +641,77 @@ TEST(Driver, AStaleUserRefNumKeepsTheKillOn) {
   ASSERT_TRUE(d.set_kill(false).has_value());
 }
 
+// The emergency kill (audit/25 decision 3), called at each moment of the owner's kill = 0. The two
+// threads themselves are tests/thread/emergency_kill_test.cpp's.
+testing::Matcher<hft::Result<void>> EmergencyKilled() {
+  return Fails(Error::Code::kEmergencyKilled, csr::kRiskCtrl.addr(), 0);
+}
+
+TEST(Driver, AnEmergencyKillIsForGood) {
+  Core dev;
+  Driver d(dev, config());
+  ASSERT_TRUE(d.load().has_value());
+  EXPECT_FALSE(d.emergency_killed());
+  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 1)).WillOnce([&d] {
+    EXPECT_TRUE(d.emergency_killed()) << "the flag comes first";
+  });
+  d.emergency_kill();
+  EXPECT_TRUE(d.emergency_killed());
+  dev.settle();
+  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 0)).Times(0);
+  EXPECT_THAT(d.set_kill(false), EmergencyKilled());
+  EXPECT_THAT(d.set_kill(false), EmergencyKilled());
+  EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 1));
+  EXPECT_TRUE(d.set_kill(true).has_value());
+  EXPECT_CALL(dev, csr_write32(csr::kResetSeen.addr(), _)).Times(0);
+  EXPECT_THAT(d.load(), EmergencyKilled()) << "nothing written";
+}
+
+// The flag set after the first look at it: the kill = 0 is out, the read follows, then kill = 1.
+TEST(Driver, AnEmergencyKillDuringTheReleaseIsSeenAfterTheRead) {
+  Core dev;
+  Driver d(dev, config());
+  ASSERT_TRUE(d.load().has_value());
+  ASSERT_TRUE(d.set_kill(true).has_value());
+  dev.settle();
+  {
+    const InSequence seq;
+    EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 0));
+    EXPECT_CALL(dev, csr_read32(csr::kRiskCtrl.addr())).WillOnce([&d](uint32_t) {
+      d.emergency_kill();
+      return 0;
+    });
+    EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 1)).Times(2);  // its own, the owner's
+  }
+  EXPECT_THAT(d.set_kill(false), EmergencyKilled());
+  EXPECT_TRUE(d.killed());
+}
+
+// In a load: before its kill = 0, which is then not written, and after it (the last RESET_SEEN).
+TEST(Driver, AnEmergencyKillDuringALoad) {
+  {
+    Core dev;
+    Driver d(dev, config());
+    EXPECT_CALL(dev, csr_write32(csr::kTxCtrl.addr(), 1)).WillOnce([&d] { d.emergency_kill(); });
+    EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 0)).Times(0);
+    EXPECT_THAT(d.load(), EmergencyKilled());
+    EXPECT_EQ(d.loads(), 0U);
+  }
+  for (const uint32_t reset_seen : {0U, 1U}) {  // with a reset too: no second attempt
+    Core dev;
+    Driver d(dev, config());
+    const InSequence seq;
+    EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 0));
+    EXPECT_CALL(dev, csr_read32(csr::kResetSeen.addr())).WillOnce([&d, reset_seen](uint32_t) {
+      d.emergency_kill();
+      return reset_seen;
+    });
+    EXPECT_CALL(dev, csr_write32(csr::kRiskCtrl.addr(), 1)).Times(2);
+    EXPECT_THAT(d.load(), EmergencyKilled());
+    EXPECT_TRUE(d.killed());
+  }
+}
+
 TEST(Driver, ReadsResetSeen) {
   Core dev;
   Driver d(dev, config());

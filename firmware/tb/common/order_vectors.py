@@ -215,6 +215,8 @@ class Scenario:
     def kill(self, on: bool) -> None:
         self.lines.append(f"host kill {int(on)}")
         self.w(RISK_CTRL, int(on))
+        if not on:
+            self.r(RISK_CTRL, 0)  # Driver::set_kill(false) waits until the core has the write
         self.cancel(self.risk.set_kill(on, self.tx), Reason.KILL)
 
     def tx_en(self, on: bool) -> None:

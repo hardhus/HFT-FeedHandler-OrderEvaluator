@@ -298,6 +298,12 @@ Result<void> Loop::resume() {
 
 Result<void> Loop::confirm_open(std::size_t symbol) {
   write_command(LogCommand::kConfirmOpen, static_cast<uint32_t>(symbol));
+  if (driver_->emergency_killed()) {
+    return done(
+        LogCommand::kConfirmOpen,
+        Result<void>(std::unexpected(Error{
+            .code = Error::Code::kEmergencyKilled, .addr = csr::kRiskCtrl.addr(), .value = 0})));
+  }
   watch(symbols_[symbol], [](Symbol& x) { x.state.confirm_open(); });
   return done(LogCommand::kConfirmOpen, update_all());
 }

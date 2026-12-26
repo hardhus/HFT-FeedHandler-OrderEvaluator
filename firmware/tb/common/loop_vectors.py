@@ -387,6 +387,7 @@ class World(Scenario):
         self.lines.append("host resume")
         self.log("command", "resume", 0)
         self.w(RISK_CTRL, 0)
+        self.r(RISK_CTRL, 0)
         self.risk.set_kill(False, self.tx)
         self.loop.resume()
         self.state()

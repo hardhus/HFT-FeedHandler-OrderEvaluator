@@ -84,6 +84,9 @@ std::string to_string(const Error& e) {
     case Error::Code::kUserrefStale:
       what = "order path not opened: no fresh UserRefNum since the reset";
       break;
+    case Error::Code::kEmergencyKilled:
+      what = "stopped by the emergency kill; start the process again";
+      break;
     case Error::Code::kUserrefExhausted:
       what = "no safe UserRefNum left after the reset";
       break;

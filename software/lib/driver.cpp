@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -57,13 +58,16 @@ Driver::Driver(Device& dev, const Config& config, DriverOptions options)
 
 Result<void> Driver::load() {
   if (auto r = validate(config_); !r) return r;
+  if (emergency_killed()) return fail(Error::Code::kEmergencyKilled, csr::kRiskCtrl.addr(), 0);
   if (auto r = check_ring_memory(); !r) return r;
   late_seq_.reset();  // a reset drops every request in flight
   const bool reload = loads_ > 0;
   const unsigned attempts = std::max(options_.load_attempts, 1U);
   for (unsigned i = 0; i < attempts; ++i) {
     if (auto r = load_once(reload); !r) return r;
-    if (csr::ResetSeen::get(csr::read(*dev_, csr::kResetSeen)) == 0) {
+    const bool reset = csr::ResetSeen::get(csr::read(*dev_, csr::kResetSeen)) != 0;
+    if (auto r = settle_kill(); !r) return r;  // that read came after load_once()'s kill = 0
+    if (!reset) {
       ++loads_;
       // Taken only by a load that completed: a reset after it needs a fresh one again (R4).
       if (reload && config_.order) userref_stale_ = !fresh_userref_;
@@ -117,7 +121,8 @@ Result<void> Driver::load_once(bool reload) {
     config_.order->budget_add = 0;
   }
   if (auto r = load_order(*config_.order, reload); !r) return r;
-  if (!killed_) csr::write(dev, csr::kRiskCtrl, csr::RiskCtrlKill::put(0));
+  // Not even for a moment after an emergency kill; load() looks again.
+  if (!killed_ && !emergency_killed()) csr::write(dev, csr::kRiskCtrl, csr::RiskCtrlKill::put(0));
   return {};
 }
 
@@ -259,10 +264,26 @@ bool Driver::reset_seen() { return csr::ResetSeen::get(csr::read(*dev_, csr::kRe
 
 Result<void> Driver::set_kill(bool on) {
   if (!config_.order) return fail(Error::Code::kNoOrderPath, csr::kRiskCtrl.addr(), 0);
+  if (!on && emergency_killed())
+    return fail(Error::Code::kEmergencyKilled, csr::kRiskCtrl.addr(), 0);
   if (!on && userref_stale_) return fail(Error::Code::kUserrefStale, csr::kRiskCtrl.addr(), 0);
   csr::write(*dev_, csr::kRiskCtrl, csr::RiskCtrlKill::put(on ? 1 : 0));
   killed_ = on;
-  return {};
+  if (on) return {};
+  (void)csr::read(*dev_, csr::kRiskCtrl);  // the write has reached the core
+  return settle_kill();
+}
+
+void Driver::emergency_kill() {
+  emergency_killed_.store(true, std::memory_order_release);
+  csr::write(*dev_, csr::kRiskCtrl, csr::RiskCtrlKill::put(1));
+}
+
+Result<void> Driver::settle_kill() {
+  if (!emergency_killed()) return {};
+  csr::write(*dev_, csr::kRiskCtrl, csr::RiskCtrlKill::put(1));
+  killed_ = true;
+  return fail(Error::Code::kEmergencyKilled, csr::kRiskCtrl.addr(), 0);
 }
 
 Result<void> Driver::set_tx_en(bool on) {
