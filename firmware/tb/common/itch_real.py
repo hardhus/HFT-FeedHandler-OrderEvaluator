@@ -17,9 +17,12 @@ Run as a script to print the SHA-256 of the range 0..LAST of a URL (pinning a ne
 """
 
 import hashlib
+import http.client
 import os
 import sys
+import time
 import tomllib
+import urllib.error
 import urllib.request
 import zlib
 from collections import Counter
@@ -35,6 +38,8 @@ MANIFEST = REPO / "firmware" / "tb" / "data" / "itch_real.toml"
 BUILD = Path(os.environ.get("HFT_BUILD_DIR") or REPO / "build")
 STATUSES = ("active", "retired")
 CHUNK = 1 << 20
+TIMEOUT = 60  # seconds without a byte from the server
+WAITS = (5, 15, 45)  # seconds before each new try of a download that broke off
 
 
 @dataclass(frozen=True)
@@ -96,19 +101,47 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
+class CutShort(Exception):
+    """The server closed the connection before the range's end."""
+
+
+def may_pass(error: Exception) -> bool:
+    """Whether the same request may work a little later: no answer, a broken connection, a server
+    error. An answer that says no (404, a server without ranges) is final."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code == 429 or error.code >= 500
+    return isinstance(error, (OSError, http.client.HTTPException, CutShort))
+
+
 def download(src: Source, dest: Path) -> None:
-    """The source's byte range into dest (through a temporary file, so a broken download
-    never leaves a file that looks complete)."""
+    """The source's byte range into dest. A try that broke off is made again, from the range's
+    start, after each of WAITS; then its error is the caller's."""
+    for wait in (*WAITS, None):
+        try:
+            return download_once(src, dest)
+        except Exception as e:
+            if wait is None or not may_pass(e):
+                raise
+            print(f"{src.name}: {type(e).__name__}: {e}; next try in {wait} s", flush=True)
+        time.sleep(wait)
+
+
+def download_once(src: Source, dest: Path) -> None:
+    """One try, through a temporary file, so a broken download never leaves a file that looks
+    complete."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".tmp")
     req = urllib.request.Request(src.url, headers={"Range": f"bytes={src.first}-{src.last}"})
-    with urllib.request.urlopen(req, timeout=60) as r, tmp.open("wb") as f:
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r, tmp.open("wb") as f:
         if r.status != 206:  # a server that ignores Range would send the whole file
             raise RuntimeError(f"{src.name}: HTTP {r.status} for a range request, expected 206")
         while chunk := r.read(CHUNK):
             f.write(chunk)
-    if tmp.stat().st_size != src.size:
-        raise RuntimeError(f"{src.name}: got {tmp.stat().st_size} bytes, the range is {src.size}")
+    size = tmp.stat().st_size
+    if size < src.size:
+        raise CutShort(f"{src.name}: got {size} bytes, the range is {src.size}")
+    if size > src.size:
+        raise RuntimeError(f"{src.name}: got {size} bytes, the range is {src.size}")
     tmp.replace(dest)
 
 

@@ -1,18 +1,25 @@
 """Offline tests of the real-data fetcher (common/itch_real.py, audit/12 S11).
 
-No network: fetch() gets a fake download that writes given bytes, and the data is a small
-gzip'd BinaryFile stream built here.
+No network: fetch() gets a fake download that writes given bytes, download() a server on this
+machine, and the data is a small gzip'd BinaryFile stream built here.
 """
 
 import gzip
 import hashlib
 import random
+import threading
 import time
+import urllib.error
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from common.itch_real import Retired, Source, fetch, load, messages, path_of
+from common import itch_real
+from common.itch_real import CutShort, Retired, Source, download, fetch, load, messages, path_of
 
 GOOD_SHA = "0" * 64
 
@@ -142,3 +149,73 @@ def test_fetch_retired(tmp_path: Path):
 
     with pytest.raises(Retired, match="2027-01-01"):
         fetch(src, tmp_path, get)
+
+
+@contextmanager
+def server(data: bytes, answers: list[str]) -> Iterator[tuple[str, list[str]]]:
+    """A server that gives one of `answers` per request: "good" (the range), "silent" (none until
+    the test ends), "cut" (half of the range) or a status code. Yields its URL and the Range
+    headers it got."""
+    asked: list[str] = []
+    end = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            answer = answers[len(asked)]
+            asked.append(self.headers["Range"])
+            if answer == "silent":
+                end.wait(30)
+                return
+            self.send_response(int(answer) if answer.isdigit() else 206)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data[: len(data) // 2] if answer == "cut" else data)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http:
+        thread = threading.Thread(target=http.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{http.server_address[1]}/x.gz", asked
+        finally:
+            end.set()
+            http.shutdown()
+            thread.join()
+
+
+@pytest.fixture
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(itch_real, "TIMEOUT", 0.5)
+    monkeypatch.setattr(itch_real, "WAITS", (0, 0, 0))
+
+
+@pytest.mark.usefixtures("quick")
+def test_download_tries_again(tmp_path: Path):
+    """Regression (CI itch-real, 2026-12-26): Nasdaq's server did not answer the first request for
+    a range within the timeout, and the tests of that range failed. Such a try, a cut one and a
+    server error are made again, each for the whole range."""
+    data = random.Random(2).randbytes(100_000)
+    with server(data, ["silent", "cut", "503", "good"]) as (url, asked):
+        download(replace(source(data), url=url), tmp_path / "x.part")
+    assert (tmp_path / "x.part").read_bytes() == data
+    assert asked == [f"bytes=0-{len(data) - 1}"] * 4
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize(
+    "answers,error",
+    [
+        (["cut"] * 4, CutShort),  # the last try's error, not a fifth try
+        (["404"], urllib.error.HTTPError),
+        (["200"], RuntimeError),  # Range ignored
+    ],
+)
+def test_download_gives_up(tmp_path: Path, answers: list[str], error: type[Exception]):
+    """An answer that says no is not asked again, and the tries end; no file is left as the range."""
+    data = b"range bytes" * 100
+    with server(data, answers) as (url, asked), pytest.raises(error):
+        download(replace(source(data), url=url), tmp_path / "x.part")
+    assert len(asked) == len(answers)
+    assert not (tmp_path / "x.part").exists()
