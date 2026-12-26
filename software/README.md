@@ -199,6 +199,12 @@ order), so both send only IOC orders and count every order that left as filled w
   ring's, the gateway's, a refused register command) sets the kill switch, pauses every strategy and stays. A full
   book is not one: the book marks itself unreliable, `Imbalance` stays silent and `ThresholdTaker` goes on. The
   owner's sequence at the start and after a reset is in `loop.hpp`.
+- **`HotThread`**: the thread that runs `Loop::step()` on a CPU of its own. Only it touches the driver, the ring and the
+  strategies; the management thread sends commands through a queue and gets one reply to each. The management thread
+  reads `RESET_SEEN` itself, and `emergency_kill()` goes to the core past the hot thread, which may be stuck. That kill
+  is for good: nothing opens the order path again until the process starts again.
+- **`LogWriter`**: the thread that turns the loop's 64-byte log records into text. A full queue drops records, never
+  waits, and the text says how many are missing.
 
 **Known limits.** Lost orders, the timing of the `MBOX_SPACE` reads and the kill switch's cancels are checked in the
 loop only against the Python models, on `ReplayDevice`; the co-simulation's hybrid part has none of them. Every

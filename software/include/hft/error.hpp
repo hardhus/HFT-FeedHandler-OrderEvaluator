@@ -59,6 +59,9 @@ struct Error {
     kStrategyConfig,  // a value out of range (addr = the field's place in the config, from 0)
     kStrategyOrder,   // an order its strategy could not have sent (addr = the rule, value = shares)
     kRuleArmed,       // reconciled() while the rule may be armed (addr = the rule, value 0)
+    // apps::HotThread::start(): the thread was not started (addr 0 the CPU, 1 the memory lock, 2 a
+    // second start(); value = errno)
+    kThreadSetup,
   };
 
   Code code;

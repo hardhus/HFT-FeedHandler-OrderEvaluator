@@ -123,6 +123,10 @@ std::string to_string(const Error& e) {
     case Error::Code::kStrategyOrder:
       return std::format("order its strategy could not have sent (rule {}, {} shares, code {})",
                          e.addr, e.value, std::to_underlying(e.code));
+    case Error::Code::kThreadSetup:
+      return std::format(
+          "the hot thread could not be set up (step {}, errno {}: {}, code {})", e.addr, e.value,
+          std::generic_category().message(static_cast<int>(e.value)), std::to_underlying(e.code));
     case Error::Code::kRuleArmed:
       return std::format("reconciled while the rule may be armed (rule {}, code {})", e.addr,
                          std::to_underlying(e.code));

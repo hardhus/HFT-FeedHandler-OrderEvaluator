@@ -20,7 +20,8 @@
 // With a LogQueue every order, change of state, command and the permanent error goes to it as a
 // record (log_record.hpp).
 //
-// The parts outlive the loop, and only the loop gives them entries. Hot path (step()): no
+// The parts outlive the loop, and only the loop gives them entries. One thread calls all of this:
+// hot_thread.hpp has that thread. Hot path (step()): no
 // allocation, no exception; the virtual calls are the register accesses.
 #pragma once
 
@@ -84,6 +85,7 @@ class Loop {
   // (OrderGateway::after_reset(), whose errors change nothing here).
   Result<void> after_reset();
 
+  [[nodiscard]] std::size_t symbols() const { return symbols_.size(); }
   [[nodiscard]] const std::optional<Error>& error() const { return error_; }  // the permanent one
 
   // What the last step() that took an entry saw, for an owner that logs or checks it: the entry,
