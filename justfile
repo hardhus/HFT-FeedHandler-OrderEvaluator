@@ -381,12 +381,40 @@ bench *ARGS:
 [positional-arguments]
 [script("bash")]
 [unix]
-cpp-latency *ARGS:
+cpp-latency *ARGS: _hft-latency
+    set -euo pipefail
+    out="$HFT_BUILD_DIR/bench"
+    "$out/cmake/bench/hft_latency" --json "$out/latency.json" "$@"
+
+# Build it
+[private]
+[script("bash")]
+[unix]
+_hft-latency:
     set -euo pipefail
     out="$HFT_BUILD_DIR/bench"
     cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_SANITIZE=OFF -DHFT_COSIM=OFF
     cmake --build "$out/cmake" -j "$(nproc)" --target hft_latency
-    "$out/cmake/bench/hft_latency" --json "$out/latency.json" "$@"
+
+# The same on two isolated CPUs of a Raspberry Pi 5 (scripts/pi-latency.sh says how it stays reachable). MODE plan only
+# says what would be done; isolate tries the isolation for 10 seconds with nothing on it; measure runs the program as
+# the machine is and then isolated (ARGS go to it); restore undoes what an interrupted run left. All but plan ask for
+# sudo. The output and the JSON files are in $HFT_BUILD_DIR/pi-latency.
+[positional-arguments]
+[script("bash")]
+[unix]
+pi-latency MODE="plan" *ARGS:
+    set -euo pipefail
+    mode=$1; shift
+    out="$HFT_BUILD_DIR/pi-latency"
+    mkdir -p "$out"
+    args=()
+    if [ "$mode" = measure ]; then
+      just _hft-latency
+      args=("$HFT_BUILD_DIR/bench/cmake/bench/hft_latency" "$out")
+    fi
+    # tee -i: Ctrl-C is the script's to handle, and its last lines still reach the file
+    bash scripts/pi-latency.sh "$mode" "${args[@]}" "$@" 2>&1 | tee -i "$out/$mode.log"
 
 # doctor + gen-check + lint + formal + test + cpp-san + cpp-tsan + cosim + test-long + coverage (the old coverage files
 # deleted first). `just cpp` is not in it: `just cosim` builds and runs the same tests.

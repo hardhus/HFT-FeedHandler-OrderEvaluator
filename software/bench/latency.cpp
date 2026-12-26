@@ -377,7 +377,10 @@ Hot play_hot(Rig& rig, const Stream& s, const Options& o) {
     }
   }));
   const auto reached = [&](uint32_t index) {
-    while (rig.dev.consumed() < index && !hot.error()) std::this_thread::yield();
+    // Asleep in between: this thread may share the writer's CPU (measure()).
+    while (rig.dev.consumed() < index && !hot.error()) {
+      std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
     return now();
   };
   const uint64_t t0 = reached(first);
@@ -484,6 +487,9 @@ void measure(const Options& o) {
   if (o.lock_memory && mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
     fail(std::string("mlockall: ") + std::generic_category().message(errno));
   }
+  // On isolated CPUs nothing moves a thread off the reader's: this one, idle during a run, goes to
+  // the writer's. The threads started from here pin themselves.
+  pin(o.writer_cpu);
   Report out;
   out.value("entries", std::to_string(o.entries));
   out.value("symbols", std::to_string(o.symbols));
