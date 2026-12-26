@@ -167,6 +167,16 @@ constexpr uint64_t cache_misses(uint64_t cache) {
          uint64_t{PERF_COUNT_HW_CACHE_RESULT_MISS} << 16U;
 }
 
+// The last level's. The kernel's generic "cache misses" is that on x86, but the L1D's refills on
+// arm64 (drivers/perf/arm_pmuv3.c); the event that names the last level is not there on every x86.
+Counter last_level_misses() {
+#ifdef __aarch64__
+  return {PERF_TYPE_HW_CACHE, cache_misses(PERF_COUNT_HW_CACHE_LL)};
+#else
+  return {PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_MISSES};
+#endif
+}
+
 // ---- one run ----
 
 struct Stream {
@@ -263,7 +273,7 @@ void take(apps::Loop& loop, const Meeting& m) {
 
 void read_entries(apps::Loop& loop, const Stream& s, Meeting& m, Run& run) {
   const Counter l1(PERF_TYPE_HW_CACHE, cache_misses(PERF_COUNT_HW_CACHE_L1D));
-  const Counter llc(PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_MISSES);
+  const Counter llc = last_level_misses();
   for (std::size_t i = 0; i < s.warm; ++i) take(loop, m);
   m.warm.store(true, std::memory_order_release);
   uint64_t start = 0;
