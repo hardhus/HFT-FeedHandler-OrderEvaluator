@@ -99,7 +99,7 @@ class HotThread {
   // refused with it, and the process starts again.
   [[nodiscard]] std::optional<Error> error() const;
   // Turns so far: it stands still only if the hot thread does.
-  [[nodiscard]] uint64_t turns() const { return turns_.load(std::memory_order_relaxed); }
+  [[nodiscard]] uint64_t turns() const { return hot_.turns.load(std::memory_order_relaxed); }
 
  private:
   enum class Go : uint8_t { kWait, kRun, kQuit };
@@ -123,19 +123,26 @@ class HotThread {
   Loop* loop_;
   HotThreadOptions options_;
 
-  // The hot thread's.
-  bool emergency_seen_ = false;
-  std::optional<uint32_t> reconcile_;  // the index the ring must be read to
-  std::optional<Error> load_error_;    // of the last load, if it failed: the ring is not to be read
-
-  // The management thread's.
-  std::size_t under_way_ = 0;
-  bool reset_under_way_ = false;
-
-  alignas(kNoSharing) std::atomic<uint64_t> turns_{0};
-  std::atomic<bool> failed_{false};  // error_ is written
-  std::optional<Error> error_;
-  alignas(kNoSharing) std::atomic<Go> go_{Go::kWait};
+  // Each thread's data on cache lines of its own: a struct's size is a multiple of its alignment,
+  // so nothing after it shares its last line either.
+  struct alignas(kNoSharing) Hot {
+    bool emergency_seen = false;
+    std::optional<uint32_t> reconcile;  // the index the ring must be read to
+    std::optional<Error> load_error;  // of the last load, if it failed: the ring is not to be read
+    // Read by the management thread:
+    std::atomic<uint64_t> turns{0};
+    std::atomic<bool> failed{false};  // error is written
+    std::optional<Error> error;
+  };
+  struct alignas(kNoSharing) Management {
+    std::size_t under_way = 0;
+    bool reset_under_way = false;
+  };
+  static_assert(alignof(Hot) == kNoSharing && alignof(Management) == kNoSharing &&
+                alignof(SpscQueue<HotRequest, kCommands>) == kNoSharing);
+  Hot hot_;
+  Management management_;
+  std::atomic<Go> go_{Go::kWait};
   SpscQueue<HotRequest, kCommands> commands_;
   SpscQueue<HotReply, kCommands> replies_;  // never full: at most kCommands are under way
   std::jthread thread_;                     // last: it uses the others

@@ -105,5 +105,8 @@ class LogQueue {
   SpscQueue<LogRecord, kSlots> queue_;
   alignas(kNoSharing) std::atomic<uint64_t> pushed_{0};
 };
+static_assert(alignof(LogQueue) == kNoSharing &&
+                  sizeof(LogQueue) == sizeof(SpscQueue<LogRecord, LogQueue::kSlots>) + kNoSharing,
+              "the queue's two sides, its slots and the count are on lines of their own");
 
 }  // namespace hft::apps

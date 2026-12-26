@@ -68,30 +68,30 @@ void HotThread::finish() {
 
 bool HotThread::send(HotCommand command, uint32_t value) {
   const bool reset = command == HotCommand::kAfterReset;
-  if (under_way_ == kCommands || (reset && reset_under_way_)) return false;
+  if (management_.under_way == kCommands || (reset && management_.reset_under_way)) return false;
   if (!commands_.try_push({.command = command, .value = value})) return false;
-  ++under_way_;
-  reset_under_way_ = reset_under_way_ || reset;
+  ++management_.under_way;
+  management_.reset_under_way = management_.reset_under_way || reset;
   return true;
 }
 
 std::optional<HotReply> HotThread::reply() {
   HotReply r;
   if (!replies_.try_pop(r)) return std::nullopt;
-  --under_way_;
-  if (r.command == HotCommand::kAfterReset) reset_under_way_ = false;
+  --management_.under_way;
+  if (r.command == HotCommand::kAfterReset) management_.reset_under_way = false;
   return r;
 }
 
 bool HotThread::ask_if_reset() {
-  if (reset_under_way_) return false;
+  if (management_.reset_under_way) return false;
   if (csr::ResetSeen::get(csr::read(*dev_, csr::kResetSeen)) == 0) return false;
   return send(HotCommand::kAfterReset);
 }
 
 std::optional<Error> HotThread::error() const {
-  if (!failed_.load(std::memory_order_acquire)) return std::nullopt;
-  return error_;
+  if (!hot_.failed.load(std::memory_order_acquire)) return std::nullopt;
+  return hot_.error;
 }
 
 // ---- the hot thread ----
@@ -102,36 +102,36 @@ void HotThread::run(const std::stop_token& stop) {
   while (!stop.stop_requested()) turn();
   [[maybe_unused]] const auto stopped = loop_->stop();
   // The fates of the last orders, for the log.
-  if (!load_error_ && !loop_->error()) [[maybe_unused]]
+  if (!hot_.load_error && !loop_->error()) [[maybe_unused]]
     const auto read = read_to_end();
 }
 
 void HotThread::turn() {
-  turns_.store(turns_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-  if (!emergency_seen_ && driver_->emergency_killed()) {
-    emergency_seen_ = true;
+  hot_.turns.store(hot_.turns.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  if (!hot_.emergency_seen && driver_->emergency_killed()) {
+    hot_.emergency_seen = true;
     [[maybe_unused]] const auto stopped = loop_->stop();
   }
   if (HotRequest c; commands_.try_pop(c)) execute(c);
   dev_->poll_hook();
-  if (!load_error_ && !loop_->error()) take_entry();
+  if (!hot_.load_error && !loop_->error()) take_entry();
 }
 
 void HotThread::take_entry() {
   const auto taken = step();
-  if (!reconcile_) return;
+  if (!hot_.reconcile) return;
   if (!taken) {
     end_reconcile(std::unexpected(taken.error()));
-  } else if (static_cast<int32_t>(static_cast<uint32_t>(ring_->index()) - *reconcile_) >= 0) {
+  } else if (static_cast<int32_t>(static_cast<uint32_t>(ring_->index()) - *hot_.reconcile) >= 0) {
     end_reconcile(loop_->reconcile_end());
   }
 }
 
 Result<bool> HotThread::step() {
   auto taken = loop_->step();
-  if (!taken && !failed_.load(std::memory_order_relaxed)) {
-    error_ = taken.error();
-    failed_.store(true, std::memory_order_release);
+  if (!taken && !hot_.failed.load(std::memory_order_relaxed)) {
+    hot_.error = taken.error();
+    hot_.failed.store(true, std::memory_order_release);
   }
   return taken;
 }
@@ -148,8 +148,9 @@ Result<void> HotThread::read_to_end() {
 Result<void> HotThread::refused(HotCommand command) const {
   if (command == HotCommand::kStop) return {};
   if (const auto& e = loop_->error()) return std::unexpected(*e);
-  if (load_error_ && command != HotCommand::kAfterReset) return std::unexpected(*load_error_);
-  if (reconcile_ && command == HotCommand::kResume) return not_caught_up(*reconcile_);
+  if (hot_.load_error && command != HotCommand::kAfterReset)
+    return std::unexpected(*hot_.load_error);
+  if (hot_.reconcile && command == HotCommand::kResume) return not_caught_up(*hot_.reconcile);
   return {};
 }
 
@@ -160,13 +161,13 @@ void HotThread::execute(const HotRequest& request) {
     return;
   }
   // These end a reconcile that is under way.
-  if (reconcile_ && (command == HotCommand::kReconcile || command == HotCommand::kAfterReset)) {
-    end_reconcile(not_caught_up(*reconcile_));
+  if (hot_.reconcile && (command == HotCommand::kReconcile || command == HotCommand::kAfterReset)) {
+    end_reconcile(not_caught_up(*hot_.reconcile));
   }
   if (command == HotCommand::kReconcile) {  // answered when the ring is read to its index
     const auto index = loop_->reconcile_begin();
     if (index) {
-      reconcile_ = *index;
+      hot_.reconcile = *index;
     } else {
       answer(command, std::unexpected(index.error()));
     }
@@ -209,21 +210,21 @@ Result<void> HotThread::run_command(const HotRequest& request) {
 }
 
 void HotThread::end_reconcile(const Result<void>& result) {
-  reconcile_.reset();
+  hot_.reconcile.reset();
   answer(HotCommand::kReconcile, result);
 }
 
 Result<void> HotThread::after_reset() {
   // After a load that failed the ring was already read and the orders settled: only load again.
-  if (!load_error_) {
+  if (!hot_.load_error) {
     if (auto r = read_to_end(); !r) return r;
     if (auto r = loop_->after_reset(); !r) return r;
   }
   if (auto r = driver_->load(); !r) {
-    load_error_ = r.error();
+    hot_.load_error = r.error();
     return r;
   }
-  load_error_.reset();
+  hot_.load_error.reset();
   ring_->restart();
   return {};
 }
