@@ -5,14 +5,12 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <span>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 
 #include "gen/event_desc.h"
@@ -31,6 +29,7 @@
 #include "loop.hpp"
 #include "threshold_taker.hpp"
 #include "trading_state.hpp"
+#include "until.hpp"
 
 namespace hft::apps::hot {
 
@@ -41,17 +40,6 @@ template <class T>
 T must(Result<T> r) {
   if (!r) throw std::runtime_error(to_string(r.error()));
   return *std::move(r);
-}
-
-// Until pred() holds; false after ten seconds.
-template <class Pred>
-bool until(Pred pred) {
-  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (!pred()) {
-    if (std::chrono::steady_clock::now() > end) return false;
-    std::this_thread::yield();
-  }
-  return true;
 }
 
 class HotDevice : public Device {

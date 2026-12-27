@@ -11,7 +11,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stop_token>
 #include <thread>
+
+#include "until.hpp"
 
 namespace hft {
 namespace {
@@ -31,15 +34,18 @@ constexpr uint64_t kValues = 200'000;
 template <std::size_t kCapacity>
 void pass_all() {
   const auto q = std::make_unique<SpscQueue<Value, kCapacity>>();
-  std::jthread producer([&q] {
+  std::jthread producer([&q](const std::stop_token& stop) {
     for (uint64_t n = 0; n < kValues; ++n) {
-      while (!q->try_push(value(n))) std::this_thread::yield();
+      while (!q->try_push(value(n))) {
+        if (stop.stop_requested()) return;  // the consumer gave up
+        std::this_thread::yield();
+      }
     }
   });
   uint64_t wrong = 0;
   Value got{};
   for (uint64_t n = 0; n < kValues; ++n) {
-    while (!q->try_pop(got)) std::this_thread::yield();
+    ASSERT_TRUE(until([&] { return q->try_pop(got); })) << "value " << n << " never came";
     if (got != value(n)) ++wrong;
   }
   producer.join();

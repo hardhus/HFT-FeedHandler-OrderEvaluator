@@ -25,6 +25,7 @@
 #include "hot_rig.hpp"
 #include "run_state.hpp"
 #include "trading_state.hpp"
+#include "until.hpp"
 
 namespace hft::apps {
 namespace {
@@ -32,7 +33,6 @@ namespace {
 using hot::HotDevice;
 using hot::kN;
 using hot::Rig;
-using hot::until;
 
 constexpr Error kEmergency{
     .code = Error::Code::kEmergencyKilled, .addr = csr::kRiskCtrl.addr(), .value = 0};
@@ -98,7 +98,7 @@ TEST(HotThread, AnswersInOrderAndTakesNoMoreThanItCanAnswer) {
 class StuckDevice : public HotDevice {
  public:
   void poll_hook() override {
-    while (held_.load()) std::this_thread::yield();
+    (void)until([this] { return !held_.load(); });
   }
   void hold(bool on) { held_ = on; }
 

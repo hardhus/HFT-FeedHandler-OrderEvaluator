@@ -12,6 +12,7 @@
 #include "hot_rig.hpp"
 #include "hot_thread.hpp"
 #include "no_system_calls.hpp"
+#include "until.hpp"
 
 namespace hft::apps {
 namespace {
@@ -53,7 +54,7 @@ bool work(Rig& rig) {
   }
   rig.hot.emergency_kill();
   const uint64_t turns = rig.hot.turns();
-  return rig.dev.write(100) && hot::until([&] { return rig.hot.turns() > turns + 2; });
+  return rig.dev.write(100) && until([&] { return rig.hot.turns() > turns + 2; });
 }
 
 TEST(HotThreadPath, CallsNoAllocator) {

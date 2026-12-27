@@ -28,6 +28,7 @@
 #include "hft/device.hpp"
 #include "hft/error.hpp"
 #include "hft/ring_region.hpp"
+#include "until.hpp"
 
 namespace hft {
 namespace {
@@ -115,7 +116,7 @@ TEST_P(EventRingThreads, TakesEveryEntryWhole) {
     for (uint64_t k = c.start; k < end; ++k) {
       const Image img = image(k);
       while (!dev.room(k)) {
-        if (stop.stop_requested()) return;  // the reader gave up on an error
+        if (stop.stop_requested()) return;  // the reader gave up
         std::this_thread::yield();
       }
       const std::size_t first = (k / 3) % 2;  // both orders, in every slot
@@ -128,11 +129,12 @@ TEST_P(EventRingThreads, TakesEveryEntryWhole) {
   Entry entry;
   uint64_t wrong = 0;
   for (uint64_t k = c.start; k < end; ++k) {
-    Result<bool> got = ring->poll(entry);
-    while (got && !*got) {
-      std::this_thread::yield();
+    Result<bool> got = false;
+    ASSERT_TRUE(until([&] {
       got = ring->poll(entry);
-    }
+      return !got || *got;
+    })) << "entry "
+        << k << " never came";
     ASSERT_TRUE(got) << "entry " << k << ": " << to_string(got.error());
     if (!std::ranges::equal(entry.bytes(), image(k))) ++wrong;
   }
