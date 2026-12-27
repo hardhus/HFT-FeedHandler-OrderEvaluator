@@ -590,3 +590,13 @@ def test_msg_place():
     got = [places.msg_place(payload, (2**64 - 1 + k) % 2**64) for k in range(3)]
     assert got == [("first", 22 % 8), ("mid", 30 % 8), ("last", 41 % 8)]  # first bytes at 22, 30, 41
     assert places.msg_place(mold.pack(b"SESSION123", 5, msgs[:1]), 5) == ("only", 6)
+
+
+def test_every_ctest_call_has_a_limit():
+    # Without one a test that never ends holds `just cpp` and the CI job (a waiting thread did, audit/25 S9).
+    text = (REPO / "justfile").read_text(encoding="utf-8")
+    calls = [x.strip() for x in text.splitlines() if re.match(r"\s+(setarch -R )?ctest\s", x)]
+    assert len(calls) == 3
+    assert [x for x in calls if '--timeout "$CTEST_LIMIT"' not in x] == []
+    limit = re.search(r'^export CTEST_LIMIT := "(\d+)"$', text, re.M)
+    assert limit and 0 < int(limit[1]) <= 600

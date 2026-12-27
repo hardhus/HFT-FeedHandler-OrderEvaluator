@@ -14,6 +14,9 @@ fpga_part := "xc7a100tcsg324-1"
 # Reference part of the F5 timing gate (audit 10 §2.13): Kintex UltraScale+, the class of a real
 # 10G + PCIe Gen3 x8 card. Needs the Kintex UltraScale+ device files in the Vivado install.
 ref_part := "xcku5p-ffvb676-2-e"
+# Seconds a test may take under ctest, which has no limit of its own: a test that waits for something that never comes
+# fails instead of holding the recipe forever. The longest takes under 20 s.
+export CTEST_LIMIT := "300"
 
 # Windows forwarders that take arguments (PowerShell script recipes with [positional-arguments]): Invoke-Wsl runs
 # its arguments as one command in WSL, each one intact. A variadic {{ ARGS }} is joined into one string and loses its
@@ -299,7 +302,7 @@ cosim:
     cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_COSIM=ON -DHFT_VECTORS="$out/smoke.vec" \
       -DHFT_REPLAY_VECTORS="$out/replay.vec" -DHFT_DRIVER_VECTORS="$out/driver" -DHFT_RING_VECTORS="$out/ring.vec" -DHFT_ORDER_VECTORS="$out/order.vec" -DHFT_BOOK_VECTORS="$out/book.vec" -DHFT_LOOP_VECTORS="$out/loop" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     cmake --build "$out/cmake" -j "$(nproc)"
-    ctest --test-dir "$out/cmake" --output-on-failure
+    ctest --timeout "$CTEST_LIMIT" --test-dir "$out/cmake" --output-on-failure
     # clang-tidy on the co-simulation files, which need the Verilator build (`just lint` checks the rest).
     just cpp-files | grep -E '^software/(devices/sim|tests/cosim)/.*\.cpp$' | just cpp-tidy "$out/cmake"
 
@@ -335,7 +338,7 @@ cpp-tsan *ARGS:
     fi
     cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DHFT_TSAN=ON
     cmake --build "$out/cmake" -j "$(nproc)" --target hft_thread_tests hft_tsan_tests
-    setarch -R ctest --test-dir "$out/cmake/tests/thread" --no-tests=error --output-on-failure "$@"
+    setarch -R ctest --timeout "$CTEST_LIMIT" --test-dir "$out/cmake/tests/thread" --no-tests=error --output-on-failure "$@"
 
 # Build NAME (under $HFT_BUILD_DIR) with build type TYPE and HFT_SANITIZE=SAN, generate the replay vectors, run ctest
 [private]
@@ -354,7 +357,7 @@ cpp-tests NAME TYPE SAN *CTEST:
     cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE="$type" -DHFT_SANITIZE="$san" \
       -DHFT_REPLAY_VECTORS="$out/replay.vec" -DHFT_DRIVER_VECTORS="$out/driver" -DHFT_RING_VECTORS="$out/ring.vec" -DHFT_ORDER_VECTORS="$out/order.vec" -DHFT_BOOK_VECTORS="$out/book.vec" -DHFT_LOOP_VECTORS="$out/loop"
     cmake --build "$out/cmake" -j "$(nproc)"
-    ctest --test-dir "$out/cmake" --output-on-failure "$@"
+    ctest --timeout "$CTEST_LIMIT" --test-dir "$out/cmake" --output-on-failure "$@"
 
 # The benchmarks (software/bench), always built in Release under $HFT_BUILD_DIR/bench; the results also as JSON in
 # $HFT_BUILD_DIR/bench/results.json, which also fails the recipe if a benchmark's own check failed. Arguments go to
