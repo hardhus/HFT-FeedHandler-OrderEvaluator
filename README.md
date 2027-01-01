@@ -50,7 +50,7 @@ for the RTL rules.
 - **Registers:** SystemRDL 2.0, PeakRDL (regblock, C header, Markdown)
 - **Tooling:** just, uv, pinned OSS CAD Suite (Linux x86_64 and arm64)
 - **Software:** C++23 (GCC 14 or newer), CMake, GoogleTest/GoogleMock; clang-format and clang-tidy; ASan, UBSan
-  and libstdc++'s assertions in a sanitizer build
+  and libstdc++'s assertions in a sanitizer build, ThreadSanitizer in another
 
 ## Status
 
@@ -282,8 +282,28 @@ F9 closes the RTL round; the C++ host side comes next.
     gate (7) pass again.
   - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (1207 tests, 2 long ones,
     `just cpp-san` and `just cosim` with 305 and 304 C++ tests).
+- **C6, hot path:** the loop on a thread of its own, and its latency measured
+  ([`software/`](software/README.md#the-strategies)).
+  - `HotThread` runs the loop on one CPU, takes commands from a management thread through a lock-free queue and never
+    sleeps. An emergency kill goes to the core past it, and nothing opens the order path again until the process starts
+    again.
+  - `LogWriter` writes the log on a thread of its own: the hot path puts 64-byte records into a queue and never waits;
+    a full queue drops records, and the log says how many.
+  - The loop makes no allocation, no system call, no page fault and no wait in any replay script, its error paths and
+    commands included: the tests count them. The tests with two threads run under ThreadSanitizer on WSL and on GitHub
+    (x64, arm64); it cannot start on the Pi's kernel.
+  - The book's tables can be put in 2 MiB pages (x86-64): 6 to 39 % less time per message in four pairs of runs on real
+    data, on a noisy WSL.
+  - `just cpp-latency` measures the latency as a distribution, `just pi-latency` on two isolated CPUs of a Pi 5
+    (Latency, below).
+  - 135 mutants in the phase's gate, each caught by its gate; C5's (84), C4's (68), C3's (40), C2's (33), C1's (28) and
+    C0's lint gate (7) pass again.
+  - `just ci` is green on GitHub Actions (x64, arm64), on WSL and on a Raspberry Pi 5 (1239 tests, 2 long ones,
+    `just cpp-san` and `just cosim` with 362 and 370 C++ tests, and 28 under `just cpp-tsan`, not on the Pi).
 
 ## Latency
+
+### The core
 
 From the trigger frame's last beat (EOF) on `HFT_Core`'s receive stream, measured exactly by `tc_latency_report`
 over every phase of the two clocks (details per hop in the core README, `HFT_Core` Latency):
@@ -296,6 +316,26 @@ over every phase of the two clocks (details per hop in the core README, `HFT_Cor
 
 The test memory takes every write at once; the platform's DMA and PCIe latency and the host's read of the entry
 come on top.
+
+### The host's loop
+
+Measured on a Raspberry Pi 5 by `just pi-latency measure`: one thread writes ring entries (the 2019 range's message
+mix) on a fixed schedule, another runs the loop on each, with one symbol traded. The time counts from the moment the
+schedule gives an entry to the end of its step, so waiting behind earlier entries is in it. Two CPUs isolated at full
+clock, 10 million entries per load, in ns:
+
+| Load (share of the highest rate) | p50 | p99.9 | p99.99 | Largest | p99.9 not isolated |
+|---|---|---|---|---|---|
+| 10 % | 621 | 1 372 | 28 210 | 2 671 090 | 3 931 |
+| 50 % | 543 | 5 196 | 24 373 | 89 851 | 24 211 |
+| 80 % | 543 | 12 224 | 32 453 | 48 329 | 31 220 |
+| 50 %, in bursts of 64 | 13 927 | 29 543 | 38 293 | 104 206 | 784 713 |
+
+- This is not a board's latency: another CPU writes the entries, not DMA, and there is no PCIe.
+- Isolated CPUs still get the kernel's 250 Hz timer interrupt. At 50 and 80 % load it accounts for nearly every pause of
+  more than 2 µs, and the tail is those pauses and the entries waiting behind them. In the entries no pause touched (98.6
+  to 99.9 %) p99.9 is 1.1 to 1.3 µs at every load. Removing the tick needs another kernel.
+- Not explained: one pause of 2.67 ms in the 10 % run, and what the few other threads were that ran on the isolated CPUs.
 
 ## Real-data check
 

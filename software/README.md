@@ -3,8 +3,9 @@
 The C++ software that runs the FPGA from the host. Today it holds the host library `libhft` (typed register access,
 the driver: the load after reset, the order path's commands, the snapshot and the counters; the event ring's
 consumer; the ITCH messages and the order book built from them; the order gateway: host orders through the mailbox
-and every order's fate from the ring), two example strategies and the loop that runs them, the device interface it
-runs on, three test devices, the vector files they play, the tests and the benchmarks.
+and every order's fate from the ring), two example strategies, the loop that runs them and its two threads (the hot
+path's and the log's), the device interface it runs on, three test devices, the vector files they play, the tests,
+the benchmarks and a latency program.
 
 C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Google Benchmark are pinned in
 [`deps.env`](deps.env) and built from the source trees `just setup` unpacks into `.tools/googletest` and
@@ -25,22 +26,26 @@ C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Goo
 | `include/hft/book.hpp`, `lib/book.cpp` | `hft::Book`: the order book of the booked locates, its events, marks and counters |
 | `include/hft/order_table.hpp`, `lib/order_table.cpp` | `hft::OrderTable`: the book's `order_ref` to order map |
 | `include/hft/ring_region.hpp`, `lib/ring_region.cpp` | `hft::RingRegion`: page-aligned, zeroed, prefaulted memory for the ring |
+| `include/hft/pages.hpp`, `lib/pages.cpp` | The book's memory, in normal or, on request, 2 MiB pages |
+| `include/hft/spsc_queue.hpp` | `hft::SpscQueue`: a bounded lock-free queue from one thread to one other |
 | `include/hft/error.hpp`, `lib/error.cpp` | `hft::Error` and `hft::Result<T>` (`std::expected`) |
 | `include/hft/features.hpp` | Every C++23 feature the code uses, checked by its feature-test macro: a compiler or library without one stops with the feature's name. A new feature is added here before its first use |
 | `include/gen/` | Generated, never edited: the CSR map (`hft_csr.h`, from `firmware/rdl/`) and the ring entry layout (`event_desc.h`); `just gen` writes them, `just gen-check` checks them |
 | `lib/` | `libhft` (`hft`): the host library, without exceptions (a test compiles each file with `-fno-exceptions`) |
-| `apps/` | The strategies (`ThresholdTaker`, `Imbalance`), their parts (`TradingState`, `Exposure`) and `Loop`, which runs them (`hft_apps`), by the same rules: no exceptions, nothing allocated |
+| `apps/` | The strategies (`ThresholdTaker`, `Imbalance`), their parts (`TradingState`, `Exposure`) and `Loop`, which runs them, `HotThread`, the loop's thread, and the log (`log_record`, `LogWriter`) (`hft_apps`), by the same rules: no exceptions, nothing allocated on the hot path |
 | `devices/vectors/` | The vector file reader the test devices share, `read_config` for the `cfg` lines, the order gateway's lines (`order_lines`), the book's (`book_lines`) and the strategies' (`loop_lines`) (`hft_vectors`) |
 | `devices/mock/` | `hft::MockDevice`: `hft::Device` in GoogleMock, for the driver's error paths (`hft_mock`) |
 | `devices/replay/` | `hft::ReplayDevice`: a scenario played into the ring, no simulator (`hft_replay`) |
 | `devices/sim/` | `hft::SimDevice`: `HFT_Core` under Verilator (`hft_sim`; only with `HFT_COSIM=ON`) |
 | `tests/unit/` | GoogleTest unit tests: the reader, ReplayDevice, the CSR layer, the configuration, the driver (on MockDevice), the ring consumer, the order gateway, the ITCH messages, the order table, the book, and the strategies, their parts and their loop |
 | `tests/replay/` | Tests on the scenarios `replay_vectors.py`, `driver_vectors.py`, `ring_vectors.py`, `order_vectors.py`, `book_vectors.py` and `loop_vectors.py` write, played by ReplayDevice |
+| `tests/hotpath/` | The loop and `HotThread` play the strategies' scripts while every allocation is counted, a system call ends the process, and page faults and waits are read: there must be none (not in the sanitizer builds) |
+| `tests/thread/` | The tests with two threads: the queue, `EventRing` against a writer, the emergency kill, `HotThread`, `LogWriter`; and a test that ThreadSanitizer stops a race (`just cpp-tsan`) |
 | `tests/real/` | `hft_book_real` and `hft_loop_real`: the book and the strategies' loop on a real Nasdaq range (built always, run only by `just itch-real`) |
 | `tests/features/` | `features.hpp` compiled with each feature taken away, one below the version the code needs and at exactly it |
 | `tests/san/` | The sanitizer build's own test: ASan, UBSan and libstdc++'s assertions each stop their kind of bug |
 | `tests/cosim/` | The co-simulation smoke test on `SimDevice` (only with `HFT_COSIM=ON`) |
-| `bench/` | Google Benchmark: `EventRing::poll()`, `OrderGateway::send()` and `on_entry()`, `Book::on_entry()`, `Loop::step()` (`just bench`) |
+| `bench/` | Google Benchmark: `EventRing::poll()`, `OrderGateway::send()` and `on_entry()`, `Book::on_entry()`, `Loop::step()` (`just bench`); and `hft_latency`, the loop's latency as a distribution (`just cpp-latency`) |
 
 Every source file belongs to a CMake target; the selftest `test_every_cpp_file_is_built` checks it, so a file is
 neither left unbuilt nor unlinted.
@@ -283,13 +288,16 @@ reference. The recipes write the files before each run, so they never go stale.
 |--------|--------------|
 | `just cpp` | Unit, replay, features and no-exceptions tests (Release, `$HFT_BUILD_DIR/cpp`); arguments go to ctest, e.g. `just cpp -R Driver` |
 | `just cpp-san` | The same plus the sanitizer test, with ASan, UBSan (no recovery) and `_GLIBCXX_ASSERTIONS` on every target (Debug, `$HFT_BUILD_DIR/cpp-san`) |
+| `just cpp-tsan` | The tests with several threads under ThreadSanitizer (`$HFT_BUILD_DIR/cpp-tsan`). It cannot start on the Pi 5's kernel: the recipe says `NOT RUN` and passes there, and `just cpp` runs the same tests without it |
 | `just cosim` | `HFT_COSIM=ON`: every test above and the smoke test on two seeds; clang-tidy on the co-simulation files (`$HFT_BUILD_DIR/cosim`) |
 | `just bench` | The benchmarks in Release (`$HFT_BUILD_DIR/bench`), the results also in `results.json`; fails if a benchmark's own check failed. Arguments go to the benchmark, e.g. `just bench --benchmark_filter=PollEmpty` or `--benchmark_filter=BM_Loop` |
+| `just cpp-latency` | The latency program in Release, the numbers also in `$HFT_BUILD_DIR/bench/latency.json`; arguments go to it, e.g. `just cpp-latency --cpu 3 --writer-cpu 2` |
+| `just pi-latency` | The same on two isolated CPUs of a Raspberry Pi 5; without an argument it only says what it would do ([DEVELOPMENT.md](../docs/DEVELOPMENT.md)) |
 | `just itch-real` | The models, the book and the strategies' loop on real Nasdaq data: builds `hft_book_real` and `hft_loop_real` in Release (`$HFT_BUILD_DIR/cpp-real`) and compares them with their models on each range (downloads the data; about 12 minutes) |
 | `just lint` | clang-format and clang-tidy on the other C++ files (with the RTL and Python gates) |
 | `just fmt` | clang-format in place |
 
-`just ci` runs `cpp-san` and `cosim`. Every build compiles the benchmarks; only `just bench` runs them, and their
+`just ci` runs `cpp-san`, `cpp-tsan` and `cosim`. Every build compiles the benchmarks; only `just bench` runs them, and their
 numbers are not a gate. From Windows the same recipes run inside WSL.
 
 ## Style and checks

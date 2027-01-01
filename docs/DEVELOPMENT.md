@@ -69,6 +69,8 @@ just test-long            # the long tests only (marker long): minutes each; `ju
 just cosim                # C++ co-simulation: HFT_Core under Verilator (CMake), smoke test against Python vectors
 just cpp                  # the C++ tests without a simulator (unit, replay, features.hpp); args go to ctest
 just cpp-san              # the same with ASan, UBSan and libstdc++'s assertions, plus the sanitizer test
+just cpp-tsan             # the C++ tests with several threads, with ThreadSanitizer
+just cpp-latency          # the C++ loop's latency as a distribution; `just pi-latency` on isolated CPUs of a Pi 5
 just test-one reset_sync  # tests matching a name (pytest -k)
 just test-one net_model   # golden-model self-tests only (no simulator, seconds)
 just waves reset_sync     # re-run with FST tracing and print the .fst paths
@@ -183,6 +185,9 @@ the WSL disk is much faster than `/mnt/d`, see `.env.example`):
   After C5 (1207 tests, `just cpp-san` and `just cosim` with 305 and 304 C++ tests): the x64 `ci` job 36 to 61
   minutes and the arm64 one about 50; the Pi 15 plus 14, WSL 25 to 26 plus 19 to 21. The C5 mutation gate is
   `audit/c5-mutasyon/s9_mut.py` (84 mutants, under `build/c5-mut`).
+  After C6 (1239 tests, `just cpp-san` and `just cosim` with 362 and 370 C++ tests, `just cpp-tsan` with 28): the x64
+  `ci` job 44 to 63 minutes and the arm64 one 56 to 66, about 30 of them in `cpp-san`; the Pi 15 plus 14, WSL 38 plus 15.
+  The C6 mutation gate is one script per step, `audit/c6-mutasyon/s1.sh` to `s8.sh` (135 mutants).
 - **Every run has a seed.** Each test prints a line such as
   `[hft] reset_sync seed=1302067203 build=reset_sync_33b5cad549 ... (rerun: HFT_SEED=1302067203)`.
   The seed drives cocotb's `random` and Verilator's randomized initial state (`--x-initial unique`): flops without a
@@ -316,7 +321,7 @@ cocotb 2.1 but emits `DeprecationWarning`s.
 Open waveforms with GTKWave or Surfer. Both ship with OSS CAD Suite and open through WSLg, for example
 `.tools/oss-cad-suite/bin/surfer build/sim/.../dump.fst`. Any Windows viewer works too.
 
-### C++ tests (`just cpp`, `just cpp-san`)
+### C++ tests (`just cpp`, `just cpp-san`, `just cpp-tsan`)
 
 The host side (`software/`, see [`software/README.md`](../software/README.md)) is one CMake project; its tests run
 through ctest and need no simulator:
@@ -332,6 +337,12 @@ through ctest and need no simulator:
   (`order_vectors.py`: orders, cancels, lost rejects and a reconcile, every fate and counter from the models), `Book`
   (`book_vectors.py`: every message type, integrity error, loss and full capacity, every event from the model) and
   `Loop` (`loop_vectors.py`: closed-loop scripts, every register access and the strategies' state from the models);
+- **hot path** (`tests/hotpath/`): `Loop` and `HotThread` play the strategies' scripts, error paths and commands
+  included, while `malloc` and its family are counted, a seccomp filter ends the process at a system call, and
+  `getrusage` gives the page faults and waits. All must be 0. The first run, which faults the code in, is not counted.
+  The sanitizer builds leave it out;
+- **threads** (`tests/thread/`): `SpscQueue`, `EventRing` read while another thread writes it, the emergency kill,
+  `HotThread` and `LogWriter`. Every wait in them ends after 10 seconds (`until.hpp`), so a lost entry fails the test;
 - **no exceptions** (`lib.no_exceptions.*`): each `libhft` source compiled once more with `-fno-exceptions`;
 - **features** (`tests/features/`): `include/hft/features.hpp` compiled with each feature removed, one below the
   version it needs and at exactly it, so every check is shown to stop the build.
@@ -340,7 +351,15 @@ through ctest and need no simulator:
 arguments go to ctest (`just cpp -R Replay`, `just cpp --output-on-failure`). `just cpp-san` builds every target,
 GoogleTest included, in Debug with `-fsanitize=address,undefined -fno-sanitize-recover=all` and `-D_GLIBCXX_ASSERTIONS`, and adds the
 sanitizer test (`tests/san/`): a heap overflow, a signed overflow and a vector index past the end must each stop
-the program with its own tool's message. `just ci` runs `cpp-san`; `just cosim` runs the plain tests as well.
+the program with its own tool's message. `just ci` runs `cpp-san` and `cpp-tsan`; `just cosim` runs the plain tests as well.
+
+`just cpp-tsan` runs the tests with several threads under ThreadSanitizer. It starts them with `setarch -R`, because GCC
+14's ThreadSanitizer often does not start with address randomization, and builds without `_FORTIFY_SOURCE`, which hides
+`memcpy` from it on Ubuntu; its own test checks that a race is stopped. The Pi 5's kernel has 47-bit addresses, where it
+cannot start: the recipe says `NOT RUN` and passes, and `just cpp` runs the same tests there without it.
+
+Every ctest call gives each test at most `CTEST_LIMIT` seconds (300, in the justfile), so a test that hangs fails.
+`bench.latency` has 1800 in the sanitizer build: GitHub's arm64 runners take 9 to 10 minutes for it there.
 
 Benchmarks (`software/bench/`, Google Benchmark) are built by every one of these builds and run only by `just
 bench`: always Release, in `$HFT_BUILD_DIR/bench`, with the results also in `results.json`. The recipe fails when a
@@ -377,6 +396,25 @@ strategies and their register writes; the lowest and highest of three runs, in n
 | A rule's `ORDER_SENT` and the command that arms it again | 212–213 | 145–148 |
 
 The writes go to a device that only counts them, so these too are floors, not an order's latency.
+
+After C6, `hft_latency` (`software/bench/latency.cpp`) measures the same loop as a distribution: `just cpp-latency` runs
+it, and a short run is a ctest. It prints the platform's own pauses, the highest rate with its cache misses, the latency
+at 10, 50 and 80 % of that rate and in bursts, and `HotThread`'s cost. It fails if an entry found the ring full, an
+order left or the book was marked. WSL's tail is the virtual machine's (p99.9 above 2 ms at 10 % load), so only the Pi's
+numbers are in the top README. There the highest rate is one entry per 412 ns, 356 through `HotThread`, whose loop has
+no clock reads.
+
+`just pi-latency` runs it on a Raspberry Pi 5 as the machine is, then on CPUs 2 and 3 isolated (a cgroup) at full clock:
+
+| Mode | What it does |
+|---|---|
+| `plan` (the default) | Checks the machine and says what would be done; changes nothing, needs no `sudo` |
+| `isolate` | Isolates the two CPUs for 10 seconds with nothing on them |
+| `measure` | Both measurements; the output and the JSON files go to `$HFT_BUILD_DIR/pi-latency` |
+| `restore` | Undoes what an interrupted run left |
+
+Use them in this order the first time. Every change is in memory and CPUs 0 and 1 stay with the system. The work runs in
+a systemd unit with a time limit, and systemd undoes the changes when it ends, also when the SSH connection is lost.
 
 `just doctor` checks the compiler CMake will use (`$CXX`, else `g++`) against `features.hpp`. Ubuntu 24.04 ships
 GCC 13: install `g++-14` and set `CC=gcc-14 CXX=g++-14` (CI does this). Debian 13 and the Pi's OS have GCC 14.
