@@ -13,3 +13,8 @@ add_executable(hft_latency latency.cpp book_stream.hpp latency_device.hpp latenc
 target_link_libraries(hft_latency PRIVATE hft hft_apps)
 target_compile_options(hft_latency PRIVATE ${HFT_WARNINGS})
 add_test(NAME bench.latency COMMAND hft_latency --entries 50000 --platform-ms 10)
+# GitHub's arm64 runners take 512 to 538 s for it with the sanitizers (x64 7 s, the Pi 5's whole run 101 s): a limit of
+# its own there, which ctest takes before --timeout. Every other build keeps CTEST_LIMIT (justfile).
+if(HFT_SANITIZE)
+  set_tests_properties(bench.latency PROPERTIES TIMEOUT 1800)
+endif()

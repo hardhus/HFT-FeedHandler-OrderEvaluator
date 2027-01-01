@@ -15,7 +15,8 @@ fpga_part := "xc7a100tcsg324-1"
 # 10G + PCIe Gen3 x8 card. Needs the Kintex UltraScale+ device files in the Vivado install.
 ref_part := "xcku5p-ffvb676-2-e"
 # Seconds a test may take under ctest, which has no limit of its own: a test that waits for something that never comes
-# fails instead of holding the recipe forever. The longest takes under 20 s.
+# fails instead of holding the recipe forever. The longest takes 124 s (with the sanitizers on GitHub's arm64 runners),
+# but for bench.latency there, which has its own limit (software/bench/CMakeLists.txt).
 export CTEST_LIMIT := "300"
 
 # Windows forwarders that take arguments (PowerShell script recipes with [positional-arguments]): Invoke-Wsl runs

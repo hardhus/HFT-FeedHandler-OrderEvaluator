@@ -600,3 +600,11 @@ def test_every_ctest_call_has_a_limit():
     assert [x for x in calls if '--timeout "$CTEST_LIMIT"' not in x] == []
     limit = re.search(r'^export CTEST_LIMIT := "(\d+)"$', text, re.M)
     assert limit and 0 < int(limit[1]) <= 600
+    # The one test with a limit of its own, in the sanitizer build only: it took 538 s on GitHub's arm64 runners, and
+    # CTEST_LIMIT stopped it there.
+    own = []
+    for path in sorted((REPO / "software").rglob("CMakeLists.txt")):
+        own += re.findall(r"^.*\bTIMEOUT\b.*$", path.read_text(encoding="utf-8"), re.M)
+    assert own == ["  set_tests_properties(bench.latency PROPERTIES TIMEOUT 1800)"]
+    bench = (REPO / "software/bench/CMakeLists.txt").read_text(encoding="utf-8")
+    assert f"if(HFT_SANITIZE)\n{own[0]}\nendif()\n" in bench
