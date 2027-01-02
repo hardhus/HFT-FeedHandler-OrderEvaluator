@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "hft/book.hpp"
 #include "hft/config.hpp"
 #include "hft/csr.hpp"
 #include "hft/driver.hpp"
@@ -50,7 +51,7 @@ using vectors::state_of;
 class Player {
  public:
   Player(const std::string& name, unsigned pace)
-      : host_(name, pace), loop_(must(host_.loop(log_.get()))) {}
+      : host_(name, pace), loop_(must(host_.loop(log_.get()))), twin_(host_.make_book()) {}
 
   // The actions played.
   void run(std::size_t& actions) {
@@ -73,6 +74,7 @@ class Player {
 
   void act(const Words& w) {
     const std::string& verb = w.at(1);
+    polled_ = verb == "poll";
     if (verb == "start") {
       ok(loop_.start());
     } else if (verb == "stop") {
@@ -108,11 +110,27 @@ class Player {
       host_.dev.poll_hook();
       const auto r = loop_.step();
       ASSERT_TRUE(r.has_value()) << to_string(r.error());
-      if (*r) std::ranges::copy(loop_.orders(), std::back_inserter(told_));
+      if (*r) {
+        std::ranges::copy(loop_.orders(), std::back_inserter(told_));
+        ASSERT_NO_FATAL_FAILURE(compare_book_events());
+      }
       taken += uint64_t{*r};
       idle = *r ? 0 : idle + 1;
       ASSERT_LT(idle, 100U) << "the device stopped after " << taken << " of " << n;
     }
+  }
+
+  // step() tells its owner the entry it took and the book's events of it: a second book given the
+  // same entries has the same ones.
+  void compare_book_events() {
+    const auto want = twin_.on_entry(loop_.entry());
+    if (!want) {
+      ASSERT_EQ(want.error().code, Error::Code::kBookCapacity) << to_string(want.error());
+      ASSERT_TRUE(loop_.book_events().empty()) << "events of an entry that did not fit";
+      return;
+    }
+    ASSERT_TRUE(std::ranges::equal(loop_.book_events(), *want))
+        << loop_.book_events().size() << " events, the book gives " << want->size();
   }
 
   // The next entry gives this error, which step() and resume() then keep giving without a register
@@ -149,7 +167,10 @@ class Player {
     for (std::size_t i = 2; i < w.size(); ++i) want += " " + w.at(i);
     ASSERT_EQ(vectors::log_words(r), want) << to_string(r);
     EXPECT_EQ(r.n, records_++);
-    if (r.kind != LogKind::kFate || told_.empty()) return;
+    // Only step() tells its events: a reconcile's, a reset's and a fatal entry's are in the log
+    // alone.
+    if (r.kind != LogKind::kFate || !polled_) return;
+    ASSERT_FALSE(told_.empty()) << "a record of an event step() did not tell: " << to_string(r);
     // The whole event as step() gave it, the fields the model does not have too.
     const OrderEvent e = told_.front();
     told_.pop_front();
@@ -183,8 +204,10 @@ class Player {
   std::unique_ptr<LogQueue> log_ = std::make_unique<LogQueue>();
   uint64_t records_ = 0;
   std::deque<OrderEvent> told_;  // by step(), not compared with their records yet
+  bool polled_ = false;          // the last action was a poll
   Host host_;
   Loop loop_;
+  Book twin_;  // takes the entries loop_ took
 };
 
 // The script and the most ring entries the device writes per poll.

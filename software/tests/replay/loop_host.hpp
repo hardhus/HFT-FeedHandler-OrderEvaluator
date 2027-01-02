@@ -72,6 +72,17 @@ class Host {
   Result<Loop> loop(LogQueue* log = nullptr) {
     return Loop::create(driver, ring, gateway, book, symbols, log);
   }
+  // A new book as the script's line gives it.
+  [[nodiscard]] Book make_book() const {
+    const vectors::Numbers n = vectors::numbers(line_of(lines, "loop"), 1);
+    std::vector<uint16_t> locates;
+    for (const auto& l : lines) {
+      if (l.words.at(0) == "symbol") {
+        locates.push_back(static_cast<uint16_t>(vectors::parse_hex(l.words.at(1))));
+      }
+    }
+    return must(Book::create({.locates = locates, .levels = n.at(0), .orders = n.at(1)}));
+  }
 
   std::vector<vectors::Line> lines;
   ReplayDevice dev;
@@ -88,7 +99,7 @@ class Host {
         driver(dev, vectors::read_config(lines)),
         ring(loaded()),
         gateway(opened()),
-        book(made()),
+        book(make_book()),
         symbols(vectors::symbols_of(lines)) {}
 
   EventRing loaded() {
@@ -98,16 +109,6 @@ class Host {
   OrderGateway opened() {
     const auto prefix = vectors::parse_bytes(line_of(lines, "loop").at(3));
     return must(OrderGateway::create(dev, {.prefix = std::string(prefix.begin(), prefix.end())}));
-  }
-  Book made() {
-    const vectors::Numbers n = vectors::numbers(line_of(lines, "loop"), 1);
-    std::vector<uint16_t> locates;
-    for (const auto& l : lines) {
-      if (l.words.at(0) == "symbol") {
-        locates.push_back(static_cast<uint16_t>(vectors::parse_hex(l.words.at(1))));
-      }
-    }
-    return must(Book::create({.locates = locates, .levels = n.at(0), .orders = n.at(1)}));
   }
 };
 
