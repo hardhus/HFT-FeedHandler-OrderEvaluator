@@ -39,6 +39,7 @@ C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Goo
 | `devices/sim/` | `hft::SimDevice`: `HFT_Core` under Verilator (`hft_sim`; only with `HFT_COSIM=ON`) |
 | `tests/unit/` | GoogleTest unit tests: the reader, ReplayDevice, the CSR layer, the configuration, the driver (on MockDevice), the ring consumer, the order gateway, the ITCH messages, the order table, the book, and the strategies, their parts and their loop |
 | `tests/replay/` | Tests on the scenarios `replay_vectors.py`, `driver_vectors.py`, `ring_vectors.py`, `order_vectors.py`, `book_vectors.py` and `loop_vectors.py` write, played by ReplayDevice |
+| `tests/fuzz/` | The robustness tests: random entries, also ones the core cannot write, into the ring consumer, the decoder, the book, the trading state, the order gateway and the loop |
 | `tests/hotpath/` | The loop and `HotThread` play the strategies' scripts while every allocation is counted, a system call ends the process, and page faults and waits are read: there must be none (not in the sanitizer builds) |
 | `tests/thread/` | The tests with two threads: the queue, `EventRing` against a writer, the emergency kill, `HotThread`, `LogWriter`; and a test that ThreadSanitizer stops a race (`just cpp-tsan`) |
 | `tests/real/` | `hft_book_real` and `hft_loop_real`: the book and the strategies' loop on a real Nasdaq range (built always, run only by `just itch-real`) |
@@ -290,9 +291,10 @@ reference. The recipes write the files before each run, so they never go stale.
 
 | Recipe | What it does |
 |--------|--------------|
-| `just cpp` | Unit, replay, features and no-exceptions tests (Release, `$HFT_BUILD_DIR/cpp`); arguments go to ctest, e.g. `just cpp -R Driver` |
+| `just cpp` | Unit, replay, robustness, features and no-exceptions tests (Release, `$HFT_BUILD_DIR/cpp`); arguments go to ctest, e.g. `just cpp -R Driver` |
 | `just cpp-san` | The same plus the sanitizer test, with ASan, UBSan (no recovery) and `_GLIBCXX_ASSERTIONS` on every target (Debug, `$HFT_BUILD_DIR/cpp-san`) |
 | `just cpp-tsan` | The tests with several threads under ThreadSanitizer (`$HFT_BUILD_DIR/cpp-tsan`). It cannot start on the Pi 5's kernel: the recipe says `NOT RUN` and passes there, and `just cpp` runs the same tests without it |
+| `just cpp-fuzz` | The robustness tests for a minute each on new random input, with the sanitizers, in `cpp-san`'s build; `just cpp-fuzz 600 42` for 600 seconds from seed 42. The recipes above play a fixed number of runs from fixed seeds |
 | `just cpp-coverage` | The tests of `just cpp` with gcov's counters, and gcovr's report of the lines, branches and conditions they reach (Debug, `$HFT_BUILD_DIR/cpp-coverage`); not a gate |
 | `just cosim` | `HFT_COSIM=ON`: every test above and the smoke test on two seeds; clang-tidy on the co-simulation files (`$HFT_BUILD_DIR/cosim`) |
 | `just bench` | The benchmarks in Release (`$HFT_BUILD_DIR/bench`), the results also in `results.json`; fails if a benchmark's own check failed. Arguments go to the benchmark, e.g. `just bench --benchmark_filter=PollEmpty` or `--benchmark_filter=BM_Loop` |

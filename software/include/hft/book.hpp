@@ -44,6 +44,8 @@
 //
 // Unreliable (Soru 5, N6): the first reason and its seq are kept; only a new day or reset() clears
 // it. The owner calls restart() with EventRing::restart(): entries may have been lost (RESTART).
+// An ORDER message's shares are taken to be 32 bits, as in ITCH, though the field is 64 (audit/26
+// §2.5): the sum of a level then always fits its 64 bits. Nothing checks it.
 // Partial (S1-d): no S 'O' seen since create() or reset(); any locate may have missed adds.
 // Errors: itch::decode's kItchEntry (the core broke the entry format) is kept and returned by every
 // later call until reset() (S4-d), as EventRing's and OrderGateway's are.

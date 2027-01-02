@@ -67,9 +67,10 @@ just gen-check            # fail if a generated file differs from a fresh `just 
 just test                 # the cocotb tests, in parallel, without the long ones
 just test-long            # the long tests only (marker long): minutes each; `just ci` and GitHub run them
 just cosim                # C++ co-simulation: HFT_Core under Verilator (CMake), smoke test against Python vectors
-just cpp                  # the C++ tests without a simulator (unit, replay, features.hpp); args go to ctest
+just cpp                  # the C++ tests without a simulator (unit, replay, fuzz, features.hpp); args go to ctest
 just cpp-san              # the same with ASan, UBSan and libstdc++'s assertions, plus the sanitizer test
 just cpp-tsan             # the C++ tests with several threads, with ThreadSanitizer
+just cpp-fuzz             # the C++ robustness tests on new random input, a minute each (`just cpp-fuzz 600` for longer)
 just cpp-coverage         # what of the C++ library and the strategies those tests reach (lines, branches, conditions)
 just cpp-latency          # the C++ loop's latency as a distribution; `just pi-latency` on isolated CPUs of a Pi 5
 just test-one reset_sync  # tests matching a name (pytest -k)
@@ -340,6 +341,11 @@ through ctest and need no simulator:
   the models), `Book` (`book_vectors.py`: every message type, integrity error, loss and full
   capacity by hand, and random streams of good and bad messages on shallow and deep books; every event from the model)
   and `Loop` (`loop_vectors.py`: closed-loop scripts, every register access and the strategies' state from the models);
+- **robustness** (`tests/fuzz/`): random input, also what the core cannot write: broken ring bytes into `EventRing`; messages
+  of every kind with wrong fields, and noise, into `hft::itch`, `Book` and `TradingState`; order entries that name
+  no order into `OrderGateway`; all of these into a `Loop` with both strategies. There is no model behind them: they
+  check what must always hold (the book agrees with itself and with its events, every order has one fate, no account
+  passes its limit, an error is kept, and after one the loop stays killed). The replay tests check the values;
 - **hot path** (`tests/hotpath/`): `Loop` and `HotThread` play the strategies' scripts, error paths and commands
   included, while `malloc` and its family are counted, a seccomp filter ends the process at a system call, and
   `getrusage` gives the page faults and waits. All must be 0. The first run, which faults the code in, is not counted.
@@ -360,6 +366,10 @@ the program with its own tool's message. `just ci` runs `cpp-san` and `cpp-tsan`
 14's ThreadSanitizer often does not start with address randomization, and builds without `_FORTIFY_SOURCE`, which hides
 `memcpy` from it on Ubuntu; its own test checks that a race is stopped. The Pi 5's kernel has 47-bit addresses, where it
 cannot start: the recipe says `NOT RUN` and passes, and `just cpp` runs the same tests there without it.
+
+The robustness tests play a fixed number of runs from fixed seeds there. `just cpp-fuzz` plays them with new seeds under the
+sanitizers, 60 seconds each (`just cpp-fuzz SECONDS SEED`). A failure names its seed: `HFT_FUZZ_SEED=<seed> HFT_FUZZ_RUNS=1`
+with `just cpp-san -R Fuzz` plays that run alone.
 
 `just cpp-coverage` builds the library, the strategies and the tests in Debug with gcov's counters, runs the tests of
 `just cpp` and reports with gcovr (pinned in `uv.lock`) the lines, branches and conditions (MC/DC) of `lib/`, `apps/` and

@@ -98,6 +98,7 @@ add_subdirectory(tests/real)
 add_subdirectory(tests/features)
 add_subdirectory(tests/san)
 add_subdirectory(tests/thread)
+add_subdirectory(tests/fuzz)
 # Sanitizers allocate and make system calls of their own.
 if(NOT HFT_SANITIZE AND NOT HFT_TSAN)
   add_subdirectory(tests/hotpath)

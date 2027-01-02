@@ -307,7 +307,7 @@ cosim:
     # clang-tidy on the co-simulation files, which need the Verilator build (`just lint` checks the rest).
     just cpp-files | grep -E '^software/(devices/sim|tests/cosim)/.*\.cpp$' | just cpp-tidy "$out/cmake"
 
-# The C++ tests without a simulator: unit, replay, features.hpp (Release, $HFT_BUILD_DIR/cpp); arguments go to
+# The C++ tests without a simulator: unit, replay, fuzz, features.hpp (Release, $HFT_BUILD_DIR/cpp); arguments go to
 # ctest (e.g. -R Replay)
 [positional-arguments]
 [unix]
@@ -340,6 +340,38 @@ cpp-tsan *ARGS:
     cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DHFT_TSAN=ON
     cmake --build "$out/cmake" -j "$(nproc)" --target hft_thread_tests hft_tsan_tests
     setarch -R ctest --timeout "$CTEST_LIMIT" --test-dir "$out/cmake/tests/thread" --no-tests=error --output-on-failure "$@"
+
+# The robustness tests (software/tests/fuzz) for SECONDS each, at the same time, on new random input: each run has its own
+# seed, from SEED on (the clock's if not given). With the sanitizers, in cpp-san's build. A failure names its seed. Not
+# in `just ci`: every C++ test recipe plays a fixed number of runs from fixed seeds
+[script("bash")]
+[unix]
+cpp-fuzz SECONDS="60" SEED="":
+    set -euo pipefail
+    out="$HFT_BUILD_DIR/cpp-san"; seed="{{ SEED }}"; seed="${seed:-$(date +%s)000000}"
+    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Debug -DHFT_SANITIZE=ON
+    cmake --build "$out/cmake" -j "$(nproc)" --target hft_fuzz_tests
+    bin="$out/cmake/tests/fuzz/hft_fuzz_tests"; logs="$out/fuzz"; rm -rf "$logs"; mkdir -p "$logs"
+    echo "cpp-fuzz: {{ SECONDS }} s a test from seed $seed"
+    mapfile -t tests < <("$bin" --gtest_list_tests | sed -n 's/^  //p')
+    [ ${#tests[@]} -gt 0 ] || { echo "cpp-fuzz: no tests"; exit 1; }
+    pids=()
+    for t in "${tests[@]}"; do
+      HFT_FUZZ_SEED="$seed" HFT_FUZZ_SECONDS="{{ SECONDS }}" "$bin" --gtest_filter="Fuzz.$t" --gtest_output="json:$logs/$t.json" \
+        > "$logs/$t.log" 2>&1 & pids+=($!)
+    done
+    fail=0
+    for i in "${!tests[@]}"; do
+      t=${tests[$i]}
+      if wait "${pids[$i]}"; then
+        runs=$(sed -n 's/.*"runs": "\([0-9]*\)".*/\1/p' "$logs/$t.json")
+        [ "${runs:-0}" -gt 0 ] || { echo "cpp-fuzz: $t made no run"; fail=1; continue; }
+        echo "$t: $runs runs"
+      else
+        echo "$t: FAILED ($logs/$t.log)"; cat "$logs/$t.log"; fail=1
+      fi
+    done
+    exit $fail
 
 # What of software/lib, apps and include/hft the tests of `just cpp` reach (audit/26 S1): lines, branches and conditions
 # (MC/DC, GCC 14's -fcondition-coverage), counted by gcov, as gcovr reports them: line.txt and branch.txt give
@@ -605,6 +637,11 @@ cpp *ARGS:
 cpp-san *ARGS:
     {{ wsl_run }}
     Invoke-Wsl just cpp-san @args; exit $LASTEXITCODE
+
+# The robustness tests on new random input, in WSL
+[windows]
+cpp-fuzz SECONDS="60" SEED="":
+    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just cpp-fuzz {{ SECONDS }} {{ SEED }}"
 
 # The C++ tests' coverage report in WSL
 [windows]
