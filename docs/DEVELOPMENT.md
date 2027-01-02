@@ -337,8 +337,9 @@ through ctest and need no simulator:
   (`driver_vectors.py`: each configuration's whole load sequence, and the counters), `EventRing`
   (`ring_vectors.py`: four passes of every kind, read at eight paces, byte for byte), `OrderGateway`
   (`order_vectors.py`: orders, cancels, lost rejects and a reconcile, every fate and counter from the models), `Book`
-  (`book_vectors.py`: every message type, integrity error, loss and full capacity, every event from the model) and
-  `Loop` (`loop_vectors.py`: closed-loop scripts, every register access and the strategies' state from the models);
+  (`book_vectors.py`: every message type, integrity error, loss and full capacity by hand, and random streams of good
+  and bad messages on shallow and deep books; every event from the model) and `Loop` (`loop_vectors.py`: closed-loop
+  scripts, every register access and the strategies' state from the models);
 - **hot path** (`tests/hotpath/`): `Loop` and `HotThread` play the strategies' scripts, error paths and commands
   included, while `malloc` and its family are counted, a seccomp filter ends the process at a system call, and
   `getrusage` gives the page faults and waits. All must be 0. The first run, which faults the code in, is not counted.

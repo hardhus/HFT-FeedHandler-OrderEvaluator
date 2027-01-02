@@ -106,9 +106,9 @@ class Reader {
       want_args(l, 1);
       script_.expect_ring.push_back(entry(l.words[1]));
     } else if (c == "cfg" || c == "host" || c == "expect_order" || c == "expect_gateway" ||
-               c == "book" || c == "reset" || c == "expect_event" || c == "expect_error" ||
-               c == "expect_summary" || c == "loop" || c == "symbol" || c == "taker" ||
-               c == "imbalance" || c == "expect_state" || c == "expect_taker" ||
+               c == "book" || c == "reset" || c == "restart" || c == "expect_event" ||
+               c == "expect_error" || c == "expect_summary" || c == "loop" || c == "symbol" ||
+               c == "taker" || c == "imbalance" || c == "expect_state" || c == "expect_taker" ||
                c == "expect_imbalance" || c == "expect_send" || c == "expect_loop" ||
                c == "expect_log") {
       // The driver's configuration (vectors::read_config), the host's actions and the order

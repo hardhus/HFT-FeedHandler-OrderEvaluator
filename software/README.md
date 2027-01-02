@@ -256,10 +256,12 @@ written into a text file the C++ test plays and compares.
   another order than the sends, two rejects lost (one settled by a later send, one by reconcile), `MBOX_SPACE`
   answering 0, a few, then 16, and a reconcile while a cancel drains. Every decision, entry and counter comes from
   the models; the test compares the events, the gateway's counts and the snapshot's counters.
-- `firmware/tb/common/book_vectors.py` writes the order book's scenario (`book.vec`): days of two booked locates with 3
-  levels per side and 10 orders on a 16-entry ring, with every message type, integrity error, kind of loss and full
-  capacity. The events of every entry and a summary (a digest of all levels, one of the best levels, the counters and
-  marks) at least every 32 entries come from the book model (`firmware/tb/model/book.py`).
+- `firmware/tb/common/book_vectors.py` writes the order book's scripts (`book/*.vec`). `rules`, by hand: days of two
+  booked locates with 3 levels per side and 10 orders on a 16-entry ring, with every message type, integrity error, kind
+  of loss and full capacity. `random_0` to `random_7`: an exchange's orders seen through a feed that loses packets, with
+  messages that break each rule, resets and restarts, on shallow books that fill up and on deep ones. The events of
+  every entry and a summary (a digest of all levels, one of the best levels, the counters and marks) at least every 32
+  entries come from the book model (`firmware/tb/model/book.py`).
 - `firmware/tb/common/book_real.py` does the same for a whole real range (`just itch-real`): the entries go into a
   binary file beside the script, which `ReplayDevice` streams (over 1 GiB a source), with a summary every 65 536
   entries.

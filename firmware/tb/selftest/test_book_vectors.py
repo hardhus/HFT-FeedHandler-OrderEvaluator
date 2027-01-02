@@ -1,18 +1,40 @@
-"""common/book_vectors.py: the order book's replay scenario (audit/23 S5). No simulator. The scenario holds what its
-docstring promises, so the C++ test cannot pass on a scenario that lost a case."""
+"""common/book_vectors.py: the order book's replay scripts (audit/23 S5, audit/26 S2). No simulator. They hold what the
+docstring promises, so the C++ test cannot pass on scripts that lost a case."""
+
+import re
+from collections import Counter
+from pathlib import Path
 
 import pytest
 from common import book_vectors as bv
 from model import desc_gen
-from model.book import Count, Reason
+from model.book import Book, Count, Reason
 from model.desc_gen import FLAG_OVERFLOW_BEFORE, Kind
 from model.itch import ItchClass
 from model.ring import expect_entries
 
+CPP_TEST = Path(__file__).resolve().parents[3] / "software" / "tests" / "replay" / "book_replay_test.cpp"
+
 
 @pytest.fixture(scope="module")
-def sp() -> tuple[bv.Scenario, bv.Played]:
-    return bv.scenario()
+def scripts() -> dict[str, tuple[bv.Scenario, bv.Played]]:
+    return bv.scripts()
+
+
+@pytest.fixture(scope="module")
+def sp(scripts) -> tuple[bv.Scenario, bv.Played]:
+    return scripts["rules"]
+
+
+@pytest.fixture(scope="module")
+def streams(scripts) -> list[tuple[bv.Scenario, bv.Played]]:
+    return [x for name, x in scripts.items() if name.startswith("random_")]
+
+
+def test_the_cpp_test_plays_every_script(scripts):
+    text = CPP_TEST.read_text(encoding="utf-8")
+    values = re.search(r"BookReplay,\s*testing::Values\((.*?)\)", text, re.S)
+    assert values and re.findall(r'"(\w+)"', values[1]) == list(scripts)
 
 
 def words(s: bv.Scenario, cmd: str) -> list[list[str]]:
@@ -154,3 +176,69 @@ def test_reset_after_a_marked_day_and_a_gap_from_before_it(sp):
     after = [w for w in words(s, "expect_summary") if reset <= int(w[1], 16) < nxt][-1]
     assert after[-3:] == [str(int(Reason.GAP)), f"{gaps[0]['seq']:x}", "1"]
     assert p.reasons[8] == (Reason.GAP, gaps[0]["seq"])
+
+
+# ---- the random streams ---------------------------------------------------------------------------------------------
+
+ADD = ["reference 0", "known reference", "side", "no shares", "price", "table full", "level", "new level", "side full",
+       "deep level", "deep new level"]  # fmt: skip
+REDUCE = ["unknown reference", "another locate", "no shares", "more than left", "whole", "partial"]
+REPLACE = [
+    "unknown reference", "another locate", "reference 0", "its own reference", "known reference", "no shares", "price",
+    "same price", "alone level", "alone new level", "alone side full", "alone deep level", "alone deep new level",
+    "shared level", "shared new level", "shared side full", "shared deep level", "shared deep new level",
+]  # fmt: skip
+CASES = {
+    *(f"A {c}" for c in ADD), "F level", "F new level", *(f"{t} {c}" for t in "ECX" for c in REDUCE),
+    *(f"D {c}" for c in ("unknown reference", "another locate", "level", "deep level")), *(f"U {c}" for c in REPLACE),
+    *(f"{t} not booked" for t in "AFECXDU"), *(f"malformed {t}" for t in "AFECXDU"), "malformed, no order type", "other",
+}  # fmt: skip
+
+
+def test_the_streams_meet_every_rule(streams):
+    cases = sum((p.cases for _, p in streams), start=Counter())
+    assert CASES - set(cases) == set()
+    assert cases["A deep new level"] > 100 and cases["A deep level"] > 100, "the binary search of a side"
+
+
+def test_the_streams_have_every_first_mark_and_days_without_one(streams):
+    marks = Counter(None if r is None else r[0] for _, p in streams for r in p.reasons)
+    assert set(marks) == {None, *Reason}
+    assert marks[None] >= 10
+
+
+def test_a_stream_wraps_the_sequence_numbers(streams):
+    """In a day's first packet, with a gap before it that is the day before's (S4-c): first_seq is above the S 'O's."""
+    at = [n for n, shape in enumerate(bv.STREAMS) if shape.first_seq != 1]
+    assert at
+    for n in at:
+        s, _ = streams[n]
+        (p,) = [it for it in s.items if isinstance(it, bv.RingPacket) and it.seq == bv.SEQ_MOD - 1]
+        day = [seq for seq, ev in p.msgs if ev.type == ord("S") and ev.raw[11] == ord("O")]
+        assert p.gap and day and max(day) < 100 and not p.dropped
+
+
+def test_resets_and_restarts(streams):
+    assert sum(len(words(s, "reset")) for s, _ in streams) >= 8
+    assert sum(len(words(s, "restart")) for s, _ in streams) >= 8
+
+
+def test_case_of_names_the_rule_the_model_takes():
+    """case_of() looks at the book before the message; what the model then counts must fit its name."""
+    for n in (0, 3, 6):
+        s = bv.random_stream(n)
+        book = Book(s.booked, s.levels, s.orders)
+        for seq, ev in bv.ring_messages(s.items):
+            if ev.cls != ItchClass.ORDER or ev.locate not in book.locates:
+                book.on_message(seq, ev)
+                continue
+            case, before = bv.case_of(book, ev), list(book.counts)
+            book.on_message(seq, ev)
+            counted = [c for c in Count if book.counts[c] != before[c]]
+            fine = ("level", "whole", "partial", "same price")
+            want = [] if case.endswith(fine) else (
+                [Count.UNKNOWN_REF] if case.endswith("unknown reference")
+                else [Count.CAPACITY] if case.endswith("table full") or (case.endswith("side full") and "alone" not in case)
+                else [] if case.endswith("side full") else [Count.INTEGRITY]
+            )  # fmt: skip
+            assert counted == want, case

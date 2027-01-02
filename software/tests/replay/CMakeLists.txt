@@ -7,7 +7,7 @@ set(HFT_REPLAY_VECTORS "${CMAKE_BINARY_DIR}/../replay.vec" CACHE FILEPATH "Repla
 set(HFT_DRIVER_VECTORS "${CMAKE_BINARY_DIR}/../driver" CACHE PATH "the driver's ReplayDevice scripts")
 set(HFT_RING_VECTORS "${CMAKE_BINARY_DIR}/../ring.vec" CACHE FILEPATH "the event ring consumer's ReplayDevice script")
 set(HFT_ORDER_VECTORS "${CMAKE_BINARY_DIR}/../order.vec" CACHE FILEPATH "the order gateway's ReplayDevice script")
-set(HFT_BOOK_VECTORS "${CMAKE_BINARY_DIR}/../book.vec" CACHE FILEPATH "the order book's ReplayDevice script")
+set(HFT_BOOK_VECTORS "${CMAKE_BINARY_DIR}/../book" CACHE PATH "the order book's ReplayDevice scripts")
 set(HFT_LOOP_VECTORS "${CMAKE_BINARY_DIR}/../loop" CACHE PATH "the strategies' loop's ReplayDevice scripts")
 
 add_executable(hft_replay_tests replay_vectors_test.cpp driver_replay_test.cpp event_ring_replay_test.cpp
