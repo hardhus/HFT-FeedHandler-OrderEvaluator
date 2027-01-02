@@ -1,6 +1,8 @@
-"""common/order_vectors.py: the order gateway's replay scenario (audit/22 S5). No simulator. The scenario holds what
-its docstring promises, so the C++ test cannot pass on a scenario that lost a case."""
+"""common/order_vectors.py: the order gateway's replay scripts (audit/22 S5, audit/26 S3). No simulator. They hold
+what the docstring promises, so the C++ test cannot pass on scripts that lost a case."""
 
+import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -9,10 +11,28 @@ from model import desc_gen
 from model.order import Source
 from model.risk import Reason
 
+CPP_TEST = Path(__file__).resolve().parents[3] / "software" / "tests" / "replay" / "order_replay_test.cpp"
+
 
 @pytest.fixture(scope="module")
-def s() -> ov.Scenario:
-    return ov.scenario()
+def scripts() -> dict[str, ov.Scenario]:
+    return ov.scripts()
+
+
+@pytest.fixture(scope="module")
+def s(scripts) -> ov.Scenario:
+    return scripts["rules"]
+
+
+@pytest.fixture(scope="module")
+def streams(scripts) -> list[ov.Stream]:
+    return [x for x in scripts.values() if isinstance(x, ov.Stream)]
+
+
+def test_the_cpp_test_plays_every_script(scripts):
+    text = CPP_TEST.read_text(encoding="utf-8")
+    values = re.search(r"OrderReplay,\s*testing::Values\((.*?)\)", text, re.S)
+    assert values and re.findall(r'"(\w+)"', values[1]) == list(scripts)
 
 
 def words(s: ov.Scenario, cmd: str) -> list[list[str]]:
@@ -79,7 +99,35 @@ def test_reconcile_waits_for_the_probe_the_queue_and_the_writes(s):
     assert queued == [1, 0, 0]
 
 
-def test_writes_the_file(tmp_path: Path):
-    out = ov.write(tmp_path / "order.vec")
-    text = (tmp_path / "order.vec").read_text(encoding="utf-8")
-    assert text.endswith("end\n") and len(text.splitlines()) == len(out.lines) + 1
+def test_writes_the_files(tmp_path: Path, scripts):
+    ov.write(tmp_path)
+    assert {p.stem for p in tmp_path.iterdir()} == set(scripts)
+    for name, x in scripts.items():
+        text = (tmp_path / f"{name}.vec").read_text(encoding="utf-8")
+        assert text.endswith("end\n") and len(text.splitlines()) == len(x.lines) + 1
+
+
+# ---- the random streams ---------------------------------------------------------------------------------------------
+
+
+def test_the_streams_meet_every_reason_and_way_to_settle(streams):
+    seen = sum((x.seen for x in streams), start=Counter())
+    want = {f"HOST {r.name}": 20 for r in Reason}
+    # A rule's order is valid and within the limits: what is left are the reasons of the core's state.
+    want |= {f"RULE {r}": 3 for r in ("NONE", "KILL", "TX_OFF", "BUDGET", "RATE", "TX_BUSY", "RING_FULL")}
+    want |= {"HOST lost": 100, "RULE lost": 10, "lost by a later send": 100, "lost by reconcile": 50, "mailbox full": 20,
+             "table full": 20, "reconcile_end too early": 5, "pending after reconcile_end": 3}  # fmt: skip
+    assert {k: seen[k] for k, n in want.items() if seen[k] < n} == {}
+
+
+def test_every_order_of_a_stream_gets_one_fate(streams):
+    for x in streams:
+        ids = [e["id"] for e in events(x) if e["source"] == Source.HOST]
+        assert sorted(ids) == list(range(x.next_id)) and ids != sorted(ids)
+        assert x.next_id > 1000
+
+
+def test_the_streams_hold_every_slot_at_once(streams):
+    """A send is refused when its own slot is held, which needs fewer pending orders; here all 64 are."""
+    assert max(x.most_pending for x in streams) == ov.PENDING_SLOTS
+    assert all(x.seen["table full"] >= 20 for x in streams)

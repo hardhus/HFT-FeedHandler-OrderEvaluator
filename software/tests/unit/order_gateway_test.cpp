@@ -528,6 +528,22 @@ TEST(OrderGateway, ALostOrderWithoutAFlagIsAnError) {
   EXPECT_EQ(c.gw().reconcile_end(0).error(), want);
 }
 
+// The flag belongs to the order, not to its slot: order 64 takes the slot of order 0, which had
+// one.
+TEST(OrderGateway, AnOrderDoesNotInheritTheFlagOfItsSlot) {
+  Core c;
+  ASSERT_EQ(c.send(), 0);
+  EXPECT_TRUE(events(c.itch(desc::kFlag_overflow_before)).empty());
+  for (uint32_t i = 0; i < hft::kPendingSlots; ++i) {
+    ASSERT_EQ(events(c.sent_host(i, i + 1)).size(), 1);
+    ASSERT_EQ(c.send(), i + 1);
+  }
+  ASSERT_EQ(c.send(), hft::kPendingSlots + 1);
+  const auto r = c.sent_host(hft::kPendingSlots + 1, hft::kPendingSlots + 1);
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error(), entry_error(Error::Code::kLostUnflagged, c.last_idx(), hft::kPendingSlots));
+}
+
 TEST(OrderGateway, AnEntryOfNoPendingOrderIsAnError) {
   const auto check = [](auto feed, uint32_t value) {
     Core c;

@@ -250,12 +250,13 @@ written into a text file the C++ test plays and compares.
   it at eight paces and `update_every` values and compares every entry byte for byte.
 - `firmware/tb/common/driver_vectors.py` writes the driver's scenarios (`driver/*.vec`): a configuration and the
   whole register sequence of its load, the device's answers from the models; and one that reads the counters.
-- `firmware/tb/common/order_vectors.py` writes the order gateway's scenario (`order.vec`): the host loads the core,
-  sends orders through `OrderGateway`, moves kill, `tx_en` and the budget through the driver and reads a 16-entry
-  ring that wraps: host orders rejected for every reason and accepted, cancels of host and hardware orders, fates in
+- `firmware/tb/common/order_vectors.py` writes the order gateway's scripts (`order/*.vec`). `rules`, by hand: the host
+  loads the core, sends orders through `OrderGateway`, moves kill, `tx_en` and the budget through the driver and reads a
+  16-entry ring that wraps: host orders rejected for every reason and accepted, cancels of host and hardware orders, fates in
   another order than the sends, two rejects lost (one settled by a later send, one by reconcile), `MBOX_SPACE`
   answering 0, a few, then 16, and a reconcile while a cancel drains. Every decision, entry and counter comes from
-  the models; the test compares the events, the gateway's counts and the snapshot's counters.
+  the models; the test compares the events, the gateway's counts and the snapshot's counters. `random_0` to `random_3`:
+  thousands of orders at random, with stalls until the gateway's 64 slots are full, and a reconcile at any moment.
 - `firmware/tb/common/book_vectors.py` writes the order book's scripts (`book/*.vec`). `rules`, by hand: days of two
   booked locates with 3 levels per side and 10 orders on a 16-entry ring, with every message type, integrity error, kind
   of loss and full capacity. `random_0` to `random_7`: an exchange's orders seen through a feed that loses packets, with
@@ -267,8 +268,9 @@ written into a text file the C++ test plays and compares.
   entries.
 - `firmware/tb/common/loop_vectors.py` writes the strategies' closed-loop scripts (`loop/*.vec`): the core's models
   answer the arm commands and orders of the host model (`firmware/tb/model/host_loop.py`), through a day, a reset,
-  eight random runs, and for each part that can find an entry the core never writes one script with it. The test compares every register access in order and, after
-  every action, the trading states and the strategies, with the entries coming one by one and up to 16 at a time.
+  twelve random runs (four with every order type), and for each part that can find an entry the core never writes one
+  script with it. The test compares every register access in order and, after every action, the trading states and the
+  strategies, with the entries coming one by one and up to 16 at a time.
 - `firmware/tb/common/loop_real.py` does the same for a real range (`just itch-real`): `Imbalance` on six stocks, every
   order with the entry it follows, and the strategies' state every 65 536 entries.
 - `firmware/tb/common/itch_vectors.py` writes `tests/unit/itch_sample.vec`, the hand-written messages `hft::itch` is

@@ -226,7 +226,8 @@ TEST_P(LoopReplay, GivesTheModelsRegisterAccessesAndState) {
 INSTANTIATE_TEST_SUITE_P(
     Scripts, LoopReplay,
     testing::Combine(testing::Values("day", "reset", "random_0", "random_1", "random_2", "random_3",
-                                     "random_4", "random_5", "random_6", "random_7", "fatal_ring",
+                                     "random_4", "random_5", "random_6", "random_7", "random_8",
+                                     "random_9", "random_10", "random_11", "fatal_ring",
                                      "fatal_state", "fatal_gateway", "fatal_taker", "fatal_book"),
                      testing::Values(1U, 16U)),
     [](const auto& test) {

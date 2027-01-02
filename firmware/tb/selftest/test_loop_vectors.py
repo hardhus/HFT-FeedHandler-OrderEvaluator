@@ -3,6 +3,7 @@ No simulator. The scripts check themselves while they are built (World.settled, 
 reach what they are for, so the C++ test cannot pass on scripts that lost a case, and the loop's order of work."""
 
 import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,11 @@ def test_the_random_days_trade(scripts):
     for source in Source:
         for reason in (RiskReason.KILL, RiskReason.RATE):
             assert fates[(Fate.REJECTED, source, reason)], (source, reason)
+
+
+def test_the_random_days_change_orders_in_every_way(scripts):
+    types = sum((w.types for name, w in scripts.items() if name.startswith("random_")), start=Counter())
+    assert all(types[t] >= 20 for t in "DECXU") and types["partial"] >= 20 and types["bad"] >= 5
 
 
 # ---- the loop by hand -------------------------------------------------------------------------------------------------

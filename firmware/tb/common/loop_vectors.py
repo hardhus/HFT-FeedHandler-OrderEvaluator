@@ -8,7 +8,8 @@ software/tests/replay/loop_replay_test.cpp.
 Scripts (a ring of 16 entries; LOC with a taker and an imbalance strategy, LOC2 with an imbalance strategy):
 - day: each rule of the loop by hand, see day();
 - reset: an order only the reconcile settles, then orders under way when the core is reset;
-- random_<n>: random messages, halts, losses, rejects, kills and reconciles;
+- random_<n>: random messages, halts, losses, rejects, kills and reconciles; the first 8 with A and D alone, the others
+  with every order type and now and then an execution or a cancel of more than is left;
 - fatal_<part>: an entry the core never writes, for each part that finds one.
 After a reconcile the strategies' spent shares must be exactly what the TX model sent (settled()).
 
@@ -81,7 +82,7 @@ IMBALANCE2 = replace(IMBALANCE, locate=LOC2, stock=STOCKS[LOC2], qty=50, max_buy
 LIMITS = LimCfg(max_qty=500, max_notional=200_000_000, refill=1, period=100, burst=10)
 SLOW = replace(LIMITS, period=1500, burst=2)  # RATE rejects
 PACKET_CYCLES = 100
-N_RANDOM, STEPS = 8, 500
+ADDS_AND_DELETES, N_RANDOM, STEPS = 8, 12, 500  # random days: the first ones with A and D alone, all of them
 
 
 def words(*values: int) -> str:
@@ -134,6 +135,7 @@ class World(Scenario):
     records: list[str] = field(default_factory=list)  # the log, not written yet
     kinds: Counter = field(default_factory=Counter)  # what was logged, for the selftest
     given: dict[int, HostOrder] = field(default_factory=dict)  # every order the mailbox took
+    types: Counter[str] = field(default_factory=Counter)  # random days: changes of the feed's orders, by type
 
     def __post_init__(self) -> None:
         order = OrderPath(self.limits, TX, USERREF, self.start_budget, frozenset(STOCKS), {})
@@ -670,24 +672,49 @@ def reset() -> World:
 def random_day(seed: int) -> World:
     rng = random.Random(seed)
     w = World(limits=rng.choice((LIMITS, SLOW)), spaces=[rng.choice((0, 1, 2, 5)) for _ in range(20)])
-    live: dict[int, tuple[int, str]] = {}  # references the feed holds: locate, side
+    live: dict[int, tuple[int, str, int]] = {}  # references the feed holds: locate, side, shares
     w.start()
     w.open_day()
     w.poll()
+
+    def price_of(side: str) -> int:
+        bid, ask = rng.choice((BID, BID, BID - 100)), rng.choice((ASK, ASK, ASK, ASK, CHEAP, ASK + 100))
+        return bid if side == "B" else ask
+
+    def change(ref: int) -> bytes:
+        """D, E, C, X or U of an order the feed holds."""
+        loc, side, shares = live.pop(ref)
+        typ = "D" if seed < ADDS_AND_DELETES else rng.choice("DDECXU")
+        w.types[typ] += 1
+        if typ == "D":
+            return delete(ref, loc)
+        if typ == "U":
+            new, n = w.new_ref(), rng.choice((5, 20, 100, 600))
+            live[new] = (loc, side, n)
+            return encode("U", locate=loc, orig_ref=ref, new_ref=new, shares=n, price=price_of(side))
+        if rng.random() < 0.04:  # more than are left: the book is unreliable until the next day
+            w.types["bad"] += 1
+            n = shares + 1
+        else:
+            n = shares if rng.random() < 0.4 else rng.randint(1, shares)
+        if n < shares:
+            live[ref] = (loc, side, shares - n)
+            w.types["partial"] += 1
+        if typ == "X":
+            return encode("X", locate=loc, order_ref=ref, cancelled_shares=n)
+        more = {"printable": "Y", "exec_price": price_of(side)} if typ == "C" else {}
+        return encode(typ, locate=loc, order_ref=ref, executed_shares=n, match=w.ref, **more)
 
     def message() -> bytes:
         loc = rng.choice((LOC, LOC, LOC2))
         kind = rng.random()
         if kind < 0.30 and live:
-            ref = rng.choice(list(live))
-            return delete(ref, live.pop(ref)[0])
+            return change(rng.choice(list(live)))
         if kind < 0.95:
             ref, side = w.new_ref(), rng.choice("BS")
-            live[ref] = (loc, side)
-            price = {"B": rng.choice((BID, BID, BID - 100)), "S": rng.choice((ASK, ASK, ASK, ASK, CHEAP, ASK + 100))}[
-                side
-            ]
-            return add(ref, side, rng.choice((5, 20, 100, 600)), price, loc)
+            price, shares = price_of(side), rng.choice((5, 20, 100, 600))
+            live[ref] = (loc, side, shares)
+            return add(ref, side, shares, price, loc)
         return rng.choice((action("H", loc), action("T", loc), op_halt("H", loc), op_halt("T", loc), system("Q")))
 
     ops = {"packet": 50, "poll": 25, "some": 15, "tx": 18, "reopen": 5, "confirm": 5, "resume": 5, "stop": 1, "new_day": 8,
