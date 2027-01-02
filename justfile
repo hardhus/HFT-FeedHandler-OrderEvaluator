@@ -286,21 +286,21 @@ gen-check:
     [ $fail = 0 ] && echo "gen-check: generated files are up to date" || { echo "gen-check: FAILED (run: just gen)"; exit 1; }
 
 # Verilator C++ co-simulation (audit/15 §2.7): vectors from the Python models, HFT_Core with its assertions built by
-# CMake (verilate()), the smoke test through ctest (two seeds), with the tests of `just cpp`. Output under
+# CMake (verilate()), its two scenarios through ctest (two seeds each), with the tests of `just cpp`. Output under
 # $HFT_BUILD_DIR/cosim.
 [script("bash")]
 [unix]
 cosim:
     set -euo pipefail
     out="$HFT_BUILD_DIR/cosim"
-    PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/cosim_vectors.py "$out/smoke.vec"
+    PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/cosim_vectors.py "$out"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/replay_vectors.py "$out/replay.vec"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/driver_vectors.py "$out/driver"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/ring_vectors.py "$out/ring.vec"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/order_vectors.py "$out/order"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/book_vectors.py "$out/book"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/loop_vectors.py "$out/loop"
-    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_COSIM=ON -DHFT_VECTORS="$out/smoke.vec" \
+    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE=Release -DHFT_COSIM=ON -DHFT_VECTORS="$out" \
       -DHFT_REPLAY_VECTORS="$out/replay.vec" -DHFT_DRIVER_VECTORS="$out/driver" -DHFT_RING_VECTORS="$out/ring.vec" -DHFT_ORDER_VECTORS="$out/order" -DHFT_BOOK_VECTORS="$out/book" -DHFT_LOOP_VECTORS="$out/loop" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     cmake --build "$out/cmake" -j "$(nproc)"
     ctest --timeout "$CTEST_LIMIT" --test-dir "$out/cmake" --output-on-failure

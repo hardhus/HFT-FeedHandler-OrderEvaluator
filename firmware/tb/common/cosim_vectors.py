@@ -1,7 +1,7 @@
-"""Vectors of the C++ co-simulation smoke test (audit/15 §2.7 P11, decision 6): one scenario through HFT_Core,
+"""Vectors of the C++ co-simulation test (audit/15 §2.7 P11, decision 6): two scenarios through HFT_Core,
 with every expected value from the Python models (no second golden in C++).
 
-Scenario: the configuration (cfg lines: NET, SYMBOL, the ring, FEED with ITCH_CTRL, the order path with limits,
+smoke: the configuration (cfg lines: NET, SYMBOL, the ring, FEED with ITCH_CTRL, the order path with limits,
 LOCATE_ALLOW, budget, one rule, the TX template and the next UserRefNum) loaded by the C++ driver (hft::Driver, the
 software contract after reset, audit/20 S6), then a packet whose Add Order fires the rule, a packet with a bad FCS, a duplicate of the first, a packet the
 disarmed rule ignores (one message filtered by SYMBOL), and two host orders through hft::OrderGateway (audit/22 S7):
@@ -25,6 +25,12 @@ firing model/strategy.py's; each packet is sent once the host has taken every en
 ring order does not depend on how fast it is. Its entries, events and frames are checked like the others, and at
 the end the trading state and both strategies (loop_vectors.py's expect_state, expect_taker, expect_imbalance).
 
+lost (audit/26 S5): what the real core does to host orders in trouble, which the replay tests only know from the
+models. The host stops reading, so the ring and the packer's FIFO fill up and order entries wait in its queue until
+the ring credits run out: the next rejects are lost. Three become Lost at the ORDER_SENT of a later order, two at
+OrderGateway's reconcile. In between TX stalls with one frame started and two orders queued, which a kill, then a
+tx_en fall, cancels: their rejects come before the first order's ORDER_SENT.
+
 Timestamps (sof_ts, tx_ts, reject_ts) depend on the cycle and the models do not predict them: they are 0 in the
 expected entry and listed as masked fields on its line. The C++ test checks that each masked field is non-decreasing
 in ring order and lies between TS_SNAPSHOT of the first and the last snapshot; every other byte must be equal. A host
@@ -39,6 +45,9 @@ Format: one command per line, fields separated by spaces, numbers in hex without
                                  from then on goes through its on_entry()
   host send <side> <qty> <price> <locate> <stock> <tif> <id>
                                  send(), which must return OrderId <id>
+  host kill <0|1>, host tx_en <0|1>
+                                 Driver::set_kill, set_tx_en
+  host reconcile_begin <index>   its result, every entry before it read; host reconcile_end: its events
   expect_order <at> ...          an event of the gateway, in order (order_vectors.py's format); its ts is the
                                  entry's masked timestamp, checked there, so it is 0 here and not compared
   expect_gateway <budget_spent> <max_user_ref> <pending>
@@ -66,12 +75,12 @@ Format: one command per line, fields separated by spaces, numbers in hex without
   expect_ring <entry> [<name>@<offset>:<size> ...]
   expect_tx <frame>
   end
-Usage: python firmware/tb/common/cosim_vectors.py <out file>   (firmware/tb on PYTHONPATH)
+Usage: python firmware/tb/common/cosim_vectors.py <out dir>   writes smoke.vec and lost.vec (firmware/tb on PYTHONPATH)
 """
 
 import sys
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from model.book import Book, Side
@@ -95,18 +104,21 @@ from model.mold import FeedState, MoldStatus
 from model.net import RxReason, ip_int
 from model.order import OrderReq, Source, TxConfig, TxPort, template
 from model.ring import RingOrder, RingPacket, expect_entries, stamp
-from model.risk import Limits, Reason, Risk
+from model.risk import RING_CREDITS, Limits, Reason, Risk
 from model.strategy import PriceMode, PriceOp, QtyMode, Rule, Strategy, make_order
 
 from common.book_vectors import ring_messages, summary_line, take
 from common.cfg_vectors import OrderPath, cfg_lines
 from common.csr_env import REASONS, LimCfg, MboxOrder, NetCfg, RuleCfg, TxCfg
 from common.feed_chain import EPOCH, FEED, FEED_IP, FEED_PORT, LOCAL_MAC, add_order, chain_rx, feed_frame
-from common.order_vectors import PREFIX, REJECTED, SENT, clordid
+from common.order_vectors import AT_RECONCILE, LATER_SEND, LOST, PREFIX, RECONCILE, REJECTED, SENT, clordid
 
 LOC, OTHER = 5, 70  # the subscribed locate (the rule's), one that is not
 RING_IOVA = 0x0000_0001_0000_0000  # not 0, 4 KiB aligned (above 4 GiB: RING_BASE_HI is used)
 RING_LOG2 = 6
+UPDATE_EVERY = 3  # the test's host writes CONS_IDX every so many entries (smoke_test.cpp kUpdateEvery)
+# Entries the path holds past a full ring: event_packer's FIFO and the one event_ring_writer keeps (core README).
+PAST_RING = 256 + 1
 NET = NetCfg(rx_en=1, mac=int(LOCAL_MAC.replace(":", ""), 16), ip=(ip_int(FEED_IP),) + (0,) * 7,
              port=(FEED_PORT,) + (0,) * 7, en=(1,) + (0,) * 7)  # fmt: skip
 LIMITS = LimCfg(max_qty=999_999, max_notional=(1 << 64) - 1, refill=1, period=1, burst=1000)
@@ -152,6 +164,10 @@ class Vectors:
     count: Counter[str] = field(default_factory=Counter)  # snapshot counters, from the models
     next_id: int = 0  # the gateway's next OrderId
     hybrid_state: list[str] = field(default_factory=list)  # the strategies at the end (expect_* lines)
+    full: bool = False  # the ring and the FIFO are full: order entries wait in the packer, holding their credits
+    stalled: bool = False  # TX takes nothing
+    builder: RingOrder | None = None  # the order whose frame waits for TX
+    settled: list[int] = field(default_factory=list)  # the items before each reconcile_end
 
     def rx(self, seq: int, msgs: list[bytes], bad_fcs: bool = False) -> list[tuple[int, Event]]:
         """One feed frame through the chain models (net, mold, ITCH): counters, and for an accepted packet its ring
@@ -167,18 +183,37 @@ class Vectors:
         self.lines.append(f"csr_r {a:x} {d:x} {mask:x}")
 
     def decide(self, req: OrderReq) -> Reason:
-        """risk_check's decision; an accepted order leaves at once (the TX queue holds no other)."""
+        """risk_check's decision. An accepted order leaves at once, or, with TX stalled, order_tx_builder takes the
+        first and the others queue. A reject with no ring credit is lost."""
         reason = self.risk.decide(req, 0, self.tx)
-        if reason == Reason.NONE:
+        if reason != Reason.NONE:
+            self.reject(RingOrder(req, reason=reason, dropped=not self.risk.last_written))
+        elif self.builder is None:
             sent = self.tx.send()
             assert sent is not None and sent.req is req
-            self.items.append(RingOrder(req, user_ref=sent.user_ref))
-            self.count[f"RISK.ORDERS_SENT_{'HOST' if req.source == Source.HOST else 'HW'}"] += 1
+            self.builder = RingOrder(req, user_ref=sent.user_ref)
             self.frames.append(sent.frame)
-        else:
-            self.items.append(RingOrder(req, reason=reason))
-            self.count[f"RISK.RISK_REJECT_{reason.name}"] += 1
+            if not self.stalled:
+                self.sent()
         return reason
+
+    def written(self, item: RingOrder) -> None:
+        """Its entry, whose credit comes back when the FIFO takes it."""
+        self.items.append(item)
+        if not (self.full or item.dropped):
+            self.risk.credit_return()
+
+    def reject(self, item: RingOrder) -> None:
+        self.written(item)
+        self.count[f"RISK.RISK_REJECT_{item.reason.name}"] += 1
+        self.count["RING.RING_DROP_ORDERS"] += item.dropped
+
+    def sent(self) -> None:
+        """TX takes the waiting frame's first beat: the ORDER_SENT."""
+        item, self.builder = self.builder, None
+        assert item is not None
+        self.written(item)
+        self.count[f"RISK.ORDERS_SENT_{'HOST' if item.req.source == Source.HOST else 'HW'}"] += 1
 
     def host_send(self, m: MboxOrder) -> Reason:
         """send() through the gateway: OrderId next_id, its ClOrdID the gateway's."""
@@ -188,6 +223,12 @@ class Vectors:
         self.next_id += 1
         return self.decide(OrderReq(Source.HOST, m.side, m.qty, m.price, m.locate, m.stock, m.tif,
                                     clordid=m.clordid, epoch=EPOCH))  # fmt: skip
+
+    def drain(self) -> None:
+        """The host reads everything; the credits come back."""
+        self.full = False
+        self.risk.credits = RING_CREDITS
+        self.lines.append(f"drain {len(expect_entries(self.items).entries):x} {len(self.frames):x}")
 
 
 def masks(entry: bytes, req: OrderReq | None) -> list[str]:
@@ -203,7 +244,8 @@ def masks(entry: bytes, req: OrderReq | None) -> list[str]:
     return out
 
 
-def scenario() -> Vectors:
+def start() -> Vectors:
+    """Up to the first snapshot: the load, the gateway and the book."""
     v = Vectors()
     v.lines.append(f"memory {RING_IOVA:x} {128 << RING_LOG2:x}")
     v.lines.append("tx_ready 64")  # 100: the MAC takes every beat (the smoke test also runs with backpressure)
@@ -215,7 +257,11 @@ def scenario() -> Vectors:
     v.lines.append(f"host open {PREFIX.hex()}")
     v.lines.append(f"book {BOOK_LEVELS:x} {BOOK_ORDERS:x} {LOC:x}")
     v.lines.append("snapshot")
+    return v
 
+
+def scenario() -> Vectors:
+    v = start()
     # A: an admin message (raw entry) and an Add Order of LOC that fires the rule.
     msgs_a = [encode("S", timestamp=3, event_code="O"), add_order(LOC, 1)]
     out_a = v.rx(100, msgs_a)
@@ -235,11 +281,16 @@ def scenario() -> Vectors:
     # Two host orders through the gateway: the reject first (see the top).
     assert v.host_send(REJECTED_ORDER) == Reason.LOCATE
     assert v.host_send(MBOX) == Reason.NONE
-    v.lines.append(f"drain {len(expect_entries(v.items).entries):x} {len(v.frames):x}")
+    v.drain()
     hybrid(v)
+    assert not expect_entries(v.items).drop_orders
+    return finish(v)
 
+
+def finish(v: Vectors) -> Vectors:
+    """The last drain and snapshot, then everything the file expects."""
     exp = expect_entries(v.items)
-    assert not (exp.drop_pkts or exp.drop_orders)
+    assert not exp.drop_pkts and v.builder is None
     reqs = [None if isinstance(i, RingPacket) else i.req for i in v.items for _ in range(_n_entries(i))]
     v.lines.append(f"drain {len(exp.entries):x} {len(v.frames):x}")
     v.lines.append("snapshot")
@@ -247,18 +298,21 @@ def scenario() -> Vectors:
         v.lines.append(" ".join([f"expect_ring {stamp(entry, idx, RING_LOG2).hex()}", *masks(entry, req)]))
     for f in v.frames:
         v.lines.append(f"expect_tx {f.hex()}")
-    v.lines += order_events(v.items)
+    v.lines += order_events(v.items, v.settled)
     v.lines += book_lines(v.items, exp.entries)
     v.lines += v.hybrid_state
     sent = [i for i in v.items if isinstance(i, RingOrder) and i.reason == Reason.NONE]
-    # What the orders spent is what risk_check took from the budget (no KILL or TX_OFF reject here, B17).
-    v.lines.append(f"expect_gateway {BUDGET - v.risk.budget:x} {max(i.user_ref for i in sent):x} 0")
+    # What the orders spent is what risk_check took from the budget, and a KILL or TX_OFF reject that was a decision's:
+    # the gateway cannot tell it from a cancel (B17).
+    closed = sum(isinstance(i, RingOrder) and i.reason in (Reason.KILL, Reason.TX_OFF) and not i.cancel
+                 for i in v.items)  # fmt: skip
+    v.lines.append(f"expect_gateway {BUDGET - v.risk.budget + closed:x} {max(i.user_ref for i in sent):x} 0")
     # Counters of the last snapshot, from the models; every one this scenario can move, 0s included.
     v.count["RING.RING_COMMIT_ENTRIES"] = len(exp.entries)
     names = ["STATS.RX_PKTS", *(f"STATS.DROP_{r.name}" for r in list(RxReason)[1:]),
              *(f"FEED.MOLD_{s.name}" for s in MoldStatus), *(f"ITCH.ITCH_{o.name}" for o in Outcome),
              "RISK.ORDERS_SENT_HW", "RISK.ORDERS_SENT_HOST", *(f"RISK.RISK_REJECT_{r}" for r in REASONS),
-             "RING.RING_COMMIT_ENTRIES"]  # fmt: skip
+             "RING.RING_COMMIT_ENTRIES", *(["RING.RING_DROP_ORDERS"] if exp.drop_orders else [])]  # fmt: skip
     for name in names:
         v.r(addr(f"{name}.LO"), v.count[name])
         v.r(addr(f"{name}.HI"), 0)
@@ -267,6 +321,96 @@ def scenario() -> Vectors:
     v.r(addr("RING.RING_DONE_IDX"), len(exp.entries))
     v.lines.append("end")
     return v
+
+
+def lost_scenario() -> Vectors:
+    """The order entries the smoke test never sees (audit/26 S5; see the top)."""
+    v = start()
+    seq = 100
+
+    def packet(msgs: list[bytes]) -> None:
+        nonlocal seq
+        assert len(v.rx(seq, msgs)) == len(msgs)
+        seq += len(msgs)
+        v.lines.append("idle 600")
+
+    def fill() -> None:
+        """Messages until the ring, which the host does not read, and the FIFO are full: no order entry fits."""
+        n = len(expect_entries(v.items).entries)
+        cons = read - read % UPDATE_EVERY
+        room = (1 << RING_LOG2) + PAST_RING - (n - cons)
+        while room:
+            k = min(room, 60)
+            packet([encode("D", locate=LOC, order_ref=7)] * k)  # no such order: the book only counts it
+            room -= k
+        v.full = True
+
+    def send(want: Reason, lost: bool = False) -> None:
+        """A host order; one risk_check rejects for its locate, or a good one."""
+        m = REJECTED_ORDER if want == Reason.LOCATE else MBOX
+        assert v.host_send(replace(m, clordid=clordid(v.next_id))) == want
+        assert v.risk.last_written != lost
+
+    def drain() -> None:
+        nonlocal read
+        v.drain()
+        read = len(expect_entries(v.items).entries)
+
+    def tx(on: bool) -> None:
+        v.lines.append(f"tx_ready {64 if on else 0:x}")
+        v.stalled = not on
+        if on and v.builder is not None:
+            v.sent()
+
+    def control(name: str, on: bool) -> None:
+        """Driver::set_kill or set_tx_en; the orders it cancels."""
+        v.lines += ["idle 100", f"host {name} {on:x}"]
+        for req in (v.risk.set_kill if name == "kill" else v.risk.set_tx_en)(on, v.tx):
+            v.reject(RingOrder(req, reason=v.risk.last_cancel, cancel=True))
+        v.lines.append("idle 100")
+
+    read = 0
+    packet([encode("S", timestamp=3, event_code="O")])
+    # Lost, then a later send: a sent order and 15 rejects take the credits, the next three rejects have none.
+    fill()
+    send(Reason.NONE)
+    v.lines.append("idle 100")
+    for _ in range(RING_CREDITS - 1):
+        send(Reason.LOCATE)
+    send(Reason.LOCATE, lost=True)
+    send(Reason.RING_FULL, lost=True)
+    send(Reason.LOCATE, lost=True)
+    drain()
+    send(Reason.LOCATE)  # its entry has the flag, and does not settle them
+    send(Reason.NONE)  # its ORDER_SENT does
+    drain()
+    # Cancels by a kill and by tx_en: of three orders the first's frame has started and waits for TX, so its
+    # ORDER_SENT comes after the cancels of the two sent after it and a later order's reject.
+    for name, closed in (("kill", Reason.KILL), ("tx_en", Reason.TX_OFF)):
+        tx(False)
+        for _ in range(3):
+            send(Reason.NONE)
+        control(name, name == "kill")
+        send(closed)
+        v.lines.append("idle 100")
+        tx(True)
+        v.lines.append("idle 100")
+        control(name, name != "kill")
+        send(Reason.NONE)
+        drain()
+    # Lost with no order after it: reconcile settles it. The flag waits for the next entry.
+    fill()
+    for _ in range(RING_CREDITS):
+        send(Reason.LOCATE)
+    for _ in range(2):
+        send(Reason.LOCATE, lost=True)
+    drain()
+    v.lines += [f"host reconcile_begin {read:x}", "host reconcile_end"]
+    assert not v.risk.set_kill(True, v.tx)
+    v.settled.append(len(v.items))
+    control("kill", False)
+    send(Reason.NONE)
+    return finish(v)
 
 
 class Hybrid:
@@ -316,7 +460,7 @@ class Hybrid:
             fate = Fate.SENT if item.reason == Reason.NONE else Fate.REJECTED
             oid = int(req.clordid[len(PREFIX) : len(PREFIX) + 10].decode(), 36) if req.source == Source.HOST else 0
             self.loop.on_entry(0, orders=[OrderEvent(fate, req.source, req.rule, oid, item.reason, req.qty)])
-        v.lines.append(f"drain {len(expect_entries(v.items).entries):x} {len(v.frames):x}")
+        v.drain()
 
     def state(self) -> list[str]:
         s, t, m = self.symbol.state, self.symbol.taker, self.symbol.imbalance
@@ -363,42 +507,60 @@ def hybrid(v: Vectors) -> Hybrid:
 
 def book_lines(items: list[RingPacket | RingOrder], entries: list[bytes]) -> list[str]:
     """The book model over every entry (audit/23 S7, book_vectors.take): its events, then its summary after the
-    last entry. The order entries give none; nothing marks or fails here."""
+    last entry. The order entries give none; only a lost reject's flag marks it, and nothing fails here."""
     book = Book({LOC}, BOOK_LEVELS, BOOK_ORDERS)
     msgs = ring_messages(items)
     out = [line for idx, entry in enumerate(entries) for line in take(book, idx, entry, msgs)]
-    assert not msgs and book.unreliable is None and not any(ln.startswith("expect_error") for ln in out)
+    lost = any(isinstance(i, RingOrder) and i.dropped for i in items)
+    assert not msgs and (book.unreliable is not None) == lost and not any(ln.startswith("expect_error") for ln in out)
     return [*out, summary_line(len(entries) - 1, book)]
 
 
-def order_events(items: list[RingPacket | RingOrder]) -> list[str]:
-    """The gateway's event of each order entry, at its ring index (no Lost here: nothing is dropped). A hardware
-    order has no OrderId; a host order's is in its ClOrdID."""
+def order_events(items: list[RingPacket | RingOrder], settled: list[int]) -> list[str]:
+    """The gateway's event of each order entry, at its ring index. A hardware order has no OrderId; a host order's is
+    in its ClOrdID. A reject with no entry is Lost at the next ORDER_SENT of a host order sent after it, or at a
+    reconcile_end (settled: the items before each)."""
     out, at = [], 0
-    for item in items:
+    lost: dict[int, OrderReq] = {}
+
+    def event(at: int, fate: int, req: OrderReq, oid: int, ref: int, reason: int, lost_by: int, epoch: int) -> None:
+        out.append(f"expect_order {at:x} {fate:x} {int(req.source):x} {req.rule:x} {oid:x} {ref:x} "
+                   f"{reason:x} {lost_by:x} 0 {epoch:x} {req.side:x} {req.qty:x} {req.price:x} "
+                   f"{req.locate:x} {req.stock.hex()} {req.tif:x}")  # fmt: skip
+
+    def settle(at: int, below: int | None, lost_by: int) -> None:
+        for oid in [o for o in lost if below is None or o < below]:
+            event(at, LOST, lost.pop(oid), oid, 0, 0, lost_by, 0)
+
+    for n, item in enumerate(items):
+        if n in settled:
+            settle(AT_RECONCILE, None, RECONCILE)
         if isinstance(item, RingOrder):
             req = item.req
             oid = int(req.clordid[len(PREFIX) : len(PREFIX) + 10].decode(), 36) if req.source == Source.HOST else 0
-            fate = SENT if item.reason == Reason.NONE else REJECTED
-            out.append(f"expect_order {at:x} {fate:x} {int(req.source):x} {req.rule:x} {oid:x} {item.user_ref:x} "
-                       f"{int(item.reason):x} 0 0 {req.epoch:x} {req.side:x} {req.qty:x} {req.price:x} "
-                       f"{req.locate:x} {req.stock.hex()} {req.tif:x}")  # fmt: skip
+            if item.dropped:
+                lost[oid] = req
+                continue
+            if item.reason == Reason.NONE and req.source == Source.HOST:
+                settle(at, oid, LATER_SEND)
+            event(at, SENT if item.reason == Reason.NONE else REJECTED, req, oid, item.user_ref, int(item.reason), 0,
+                  req.epoch)  # fmt: skip
         at += _n_entries(item)
+    assert not lost
     return out
 
 
 def _n_entries(item: RingPacket | RingOrder) -> int:
     if isinstance(item, RingOrder):
-        return 1
+        return int(not item.dropped)
     return len(item.msgs) + int(bool(item.gap)) + int(item.status == MoldStatus.EOS)
 
 
-def write(path: Path) -> Vectors:
-    v = scenario()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("# generated by firmware/tb/common/cosim_vectors.py; do not edit\n" + "\n".join(v.lines) + "\n",
-                    encoding="utf-8")  # fmt: skip
-    return v
+def write(out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    for name, v in (("smoke", scenario()), ("lost", lost_scenario())):
+        (out / f"{name}.vec").write_text("# generated by firmware/tb/common/cosim_vectors.py; do not edit\n"
+                                         + "\n".join(v.lines) + "\n", encoding="utf-8")  # fmt: skip
 
 
 if __name__ == "__main__":

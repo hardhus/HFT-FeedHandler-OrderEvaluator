@@ -45,7 +45,7 @@ C++23 with GCC 14 or newer, built with CMake. GoogleTest with GoogleMock and Goo
 | `tests/real/` | `hft_book_real` and `hft_loop_real`: the book and the strategies' loop on a real Nasdaq range (built always, run only by `just itch-real`) |
 | `tests/features/` | `features.hpp` compiled with each feature taken away, one below the version the code needs and at exactly it |
 | `tests/san/` | The sanitizer build's own test: ASan, UBSan and libstdc++'s assertions each stop their kind of bug |
-| `tests/cosim/` | The co-simulation smoke test on `SimDevice` (only with `HFT_COSIM=ON`) |
+| `tests/cosim/` | The co-simulation test on `SimDevice`: the smoke and the lost-order scenario (only with `HFT_COSIM=ON`) |
 | `bench/` | Google Benchmark: `EventRing::poll()`, `OrderGateway::send()` and `on_entry()`, `Book::on_entry()`, `Loop::step()` (`just bench`); and `hft_latency`, the loop's latency as a distribution (`just cpp-latency`) |
 
 Every source file belongs to a CMake target; the selftest `test_every_cpp_file_is_built` checks it, so a file is
@@ -279,7 +279,8 @@ written into a text file the C++ test plays and compares.
 - `firmware/tb/common/cosim_vectors.py` writes the smoke test's scenario (`smoke.vec`): a configuration the driver
   loads into `HFT_Core`, packets through the whole core, two host orders through `OrderGateway` (one the risk model
   rejects, one it accepts), then the hybrid part, where `Loop` runs both strategies on the core, and every expected
-  ring entry, TX frame, order event, book event, strategy state and counter.
+  ring entry, TX frame, order event, book event, strategy state and counter. Its second scenario (`lost.vec`) is the
+  orders in trouble: rejects lost for want of a ring credit, cancels by a kill and by `tx_en`, a reconcile.
 - A configuration travels as `cfg` lines (`firmware/tb/common/cfg_vectors.py` writes them, `read_config` reads
   them); a sample with a different value in every field checks the two against each other.
 
@@ -296,7 +297,7 @@ reference. The recipes write the files before each run, so they never go stale.
 | `just cpp-tsan` | The tests with several threads under ThreadSanitizer (`$HFT_BUILD_DIR/cpp-tsan`). It cannot start on the Pi 5's kernel: the recipe says `NOT RUN` and passes there, and `just cpp` runs the same tests without it |
 | `just cpp-fuzz` | The robustness tests for a minute each on new random input, with the sanitizers, in `cpp-san`'s build; `just cpp-fuzz 600 42` for 600 seconds from seed 42. The recipes above play a fixed number of runs from fixed seeds |
 | `just cpp-coverage` | The tests of `just cpp` with gcov's counters, and gcovr's report of the lines, branches and conditions they reach (Debug, `$HFT_BUILD_DIR/cpp-coverage`); not a gate |
-| `just cosim` | `HFT_COSIM=ON`: every test above and the smoke test on two seeds; clang-tidy on the co-simulation files (`$HFT_BUILD_DIR/cosim`) |
+| `just cosim` | `HFT_COSIM=ON`: every test above and the two co-simulation scenarios on two seeds each; clang-tidy on the co-simulation files (`$HFT_BUILD_DIR/cosim`) |
 | `just bench` | The benchmarks in Release (`$HFT_BUILD_DIR/bench`), the results also in `results.json`; fails if a benchmark's own check failed. Arguments go to the benchmark, e.g. `just bench --benchmark_filter=PollEmpty` or `--benchmark_filter=BM_Loop` |
 | `just cpp-latency` | The latency program in Release, the numbers also in `$HFT_BUILD_DIR/bench/latency.json`; arguments go to it, e.g. `just cpp-latency --cpu 3 --writer-cpu 2` |
 | `just pi-latency` | The same on two isolated CPUs of a Raspberry Pi 5; without an argument it only says what it would do ([DEVELOPMENT.md](../docs/DEVELOPMENT.md)) |

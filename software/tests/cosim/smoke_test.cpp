@@ -24,6 +24,9 @@
 // and between TS_SNAPSHOT of the first and the last snapshot. Every other byte must be equal. After
 // the drain the test runs on and checks that no further entry or frame appears.
 //
+// The lost scenario (audit/26 S5) uses the same lines and, through the Driver and the gateway, the
+// kill switch, tx_en and reconcile.
+//
 // Usage: hft_smoke <vector file> [seed]
 #include <algorithm>
 #include <array>
@@ -181,20 +184,50 @@ class Runner {
       if (!g) fail("OrderGateway: " + hft::to_string(g.error()));
       gw_.emplace(std::move(*g));
     } else if (verb == "loop") {
-      if (loop_ || !gw_ || !book_ || !ring_) fail("host loop needs one ring, gateway and book");
-      symbols_ = hft::vectors::symbols_of(strategy_lines_);
-      auto l = hft::apps::Loop::create(*driver_, *ring_, *gw_, *book_, symbols_);
-      if (!l) fail("Loop: " + hft::to_string(l.error()));
-      loop_.emplace(*l);
-      if (const auto r = loop_->start(); !r) fail("Loop::start: " + hft::to_string(r.error()));
+      start_loop();
     } else if (verb == "send") {
       if (!gw_) fail("a send before host open");
       const auto r = gw_->send(hft::vectors::order_at(w, 2));
       if (!r) fail("send: " + hft::to_string(r.error()));
       if (*r != num(w.at(8))) fail("send gave OrderId " + std::to_string(*r));
+    } else if (verb == "kill" || verb == "tx_en") {
+      control(w);
+    } else if (verb == "reconcile_begin" || verb == "reconcile_end") {
+      reconcile(w);
     } else {
       fail("unknown host action " + verb);
     }
+  }
+
+  void start_loop() {
+    if (loop_ || !driver_ || !gw_ || !book_ || !ring_) fail("host loop needs one ring, gateway and book");
+    symbols_ = hft::vectors::symbols_of(strategy_lines_);
+    auto l = hft::apps::Loop::create(*driver_, *ring_, *gw_, *book_, symbols_);
+    if (!l) fail("Loop: " + hft::to_string(l.error()));
+    loop_.emplace(*l);
+    if (const auto r = loop_->start(); !r) fail("Loop::start: " + hft::to_string(r.error()));
+  }
+
+  // The kill switch and tx_en.
+  void control(const std::vector<std::string>& w) {
+    if (!driver_) fail(w.at(1) + " before the load");
+    const bool on = num(w.at(2)) != 0;
+    const auto r = w.at(1) == "kill" ? driver_->set_kill(on) : driver_->set_tx_en(on);
+    if (!r) fail(w.at(1) + ": " + hft::to_string(r.error()));
+  }
+
+  // OrderGateway's reconcile against the core: every entry was read before it.
+  void reconcile(const std::vector<std::string>& w) {
+    if (!gw_ || !driver_ || !ring_) fail("a reconcile before host open");
+    if (w.at(1) == "reconcile_begin") {
+      const auto r = gw_->reconcile_begin(*driver_);
+      if (!r) fail("reconcile_begin: " + hft::to_string(r.error()));
+      if (*r != num(w.at(2))) fail("reconcile_begin gave index " + std::to_string(*r));
+      return;
+    }
+    const auto events = gw_->reconcile_end(static_cast<uint32_t>(ring_->index()));
+    if (!events) fail("reconcile_end: " + hft::to_string(events.error()));
+    record_orders(hft::vectors::kAtReconcile, *events);
   }
 
   // The gateway's and the book's lines (host, expect_order, expect_gateway, book, expect_event,
@@ -300,7 +333,7 @@ class Runner {
       if (!r) fail("Loop: " + hft::to_string(r.error()));
       if (!*r) return false;
       e = loop.entry();
-      record_orders(e, loop.orders());
+      record_orders(e.ring_idx(), loop.orders());
       record_book(e, loop.book_events());
     } else {
       if (!ring_) fail("a ring entry before the load");
@@ -375,13 +408,13 @@ class Runner {
   void to_gateway(hft::OrderGateway& gw, const hft::Entry& e) {
     const auto events = gw.on_entry(e);
     if (!events) fail("on_entry: " + hft::to_string(events.error()));
-    record_orders(e, *events);
+    record_orders(e.ring_idx(), *events);
   }
 
-  void record_orders(const hft::Entry& e, std::span<const hft::OrderEvent> events) {
+  void record_orders(uint32_t at, std::span<const hft::OrderEvent> events) {
     for (hft::OrderEvent ev : events) {
       ev.ts = 0;  // the entry's masked timestamp
-      got_events_.push_back(hft::vectors::event_line(e.ring_idx(), ev));
+      got_events_.push_back(hft::vectors::event_line(at, ev));
       if (ev.fate == hft::OrderFate::kSent)
         ++counts_.at(ev.source == hft::OrderSource::kHost ? 0 : 1);
       if (ev.fate == hft::OrderFate::kRejected) ++counts_.at(2);

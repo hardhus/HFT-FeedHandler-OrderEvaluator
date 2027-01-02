@@ -1,20 +1,21 @@
 """common/cosim_vectors.py: the co-simulation vectors pass the models' own checks (audit/15 §2.7). No simulator."""
 
+import pytest
 from common import cosim_vectors as cv
 from common.exchange import Exchange
 from model.csr import addr
-from model.desc_gen import CTRL_BYTES, FIELDS, VERSION, Kind, decode
+from model.desc_gen import CTRL_BYTES, FIELDS, FLAG_OVERFLOW_BEFORE, VERSION, Kind, decode
 from model.order import Source, decode_ouch, ip_checksum_ok, unwrap_soupbin
 
 COMMANDS = {"memory": 2, "cfg": None, "load": 1, "host": None, "csr_r": 3, "poll": 3, "tx_ready": 1, "rx": (1, 2),
             "idle": 1, "snapshot": 0, "drain": 2, "expect_ring": None, "expect_tx": 1, "expect_order": 16,
             "expect_gateway": 3, "book": 3, "expect_event": 7, "expect_summary": 12, "symbol": 2, "taker": 5,
             "imbalance": 6, "expect_state": 2, "expect_taker": 6, "expect_imbalance": 13, "end": 0}  # fmt: skip
-HOST = {"open": 1, "send": 7, "loop": 0}
+HOST = {"open": 1, "send": 7, "loop": 0, "kill": 1, "tx_en": 1, "reconcile_begin": 1, "reconcile_end": 0}
 
 
-def parsed() -> list[tuple[str, list[str]]]:
-    return [(ln.split()[0], ln.split()[1:]) for ln in cv.scenario().lines]
+def parsed(scenario=cv.scenario) -> list[tuple[str, list[str]]]:
+    return [(ln.split()[0], ln.split()[1:]) for ln in scenario().lines]
 
 
 def last_drain() -> list[str]:
@@ -22,8 +23,10 @@ def last_drain() -> list[str]:
     return [args for cmd, args in parsed() if cmd == "drain"][-1]
 
 
-def test_every_line_is_a_known_command():
-    for cmd, args in parsed():
+@pytest.mark.parametrize("name", ["scenario", "lost_scenario"])
+def test_every_line_is_a_known_command(name):
+    scenario = getattr(cv, name)
+    for cmd, args in parsed(scenario):
         assert cmd in COMMANDS, cmd
         n = COMMANDS[cmd]
         if isinstance(n, int):
@@ -32,8 +35,8 @@ def test_every_line_is_a_known_command():
             assert len(args) in n, (cmd, args)
         if cmd == "host":
             assert len(args) == 1 + HOST[args[0]], args
-    assert parsed()[-1] == ("end", [])
-    assert cv.scenario().lines == cv.scenario().lines, "the scenario is deterministic"
+    assert parsed(scenario)[-1] == ("end", [])
+    assert scenario().lines == scenario().lines, "the scenario is deterministic"
 
 
 def test_ring_entries_decode_and_masks_are_the_timestamps():
@@ -162,3 +165,34 @@ def test_the_hybrid_part():
     assert state["expect_state"] == [0]
     assert state["expect_taker"] == [0, 0, 1, cv.TAKER.qty, 100]
     assert state["expect_imbalance"] == [0, 0, 0, 1, 0, 50, 0, 0, 0, 0, 0, 0]
+
+
+def test_the_lost_scenario():
+    """audit/26 S5, by hand. The ring credits run out twice: three rejects are lost before a later send settles them,
+    two before reconcile does, and the flag is on the next committed entry each time. A kill and a tx_en fall each
+    cancel the two queued orders, ahead of the ORDER_SENT of the one whose frame had started."""
+    lines = parsed(cv.lost_scenario)
+    entries = [decode(bytes.fromhex(args[0])) for cmd, args in lines if cmd == "expect_ring"]
+    events = [[int(x, 16) for x in args[:8]] for cmd, args in lines if cmd == "expect_order"]
+    sent, rejected, lost = cv.SENT, cv.REJECTED, cv.LOST
+    assert [(e[4], e[7]) for e in events if e[1] == lost] == [(16, 1), (17, 1), (18, 1), (47, 2), (48, 2)]
+    assert sorted(e[4] for e in events) == list(range(50)), "each order has one fate"
+    # (fate, OrderId, reason) around the cancels: 1 KILL, 2 TX_OFF, 4 LOCATE
+    fates = [(e[1], e[4], e[6]) for e in events]
+    first = fates.index((rejected, 22, 1))
+    assert fates[first : first + 10] == [
+        (rejected, 22, 1), (rejected, 23, 1), (rejected, 24, 1), (sent, 21, 0), (sent, 25, 0),
+        (rejected, 27, 2), (rejected, 28, 2), (rejected, 29, 2), (sent, 26, 0), (sent, 30, 0)]  # fmt: skip
+    flagged = [i for i, d in enumerate(entries) if d["flags"] & FLAG_OVERFLOW_BEFORE]
+    by_id = {e[4]: e[0] for e in events if e[1] != lost}
+    assert flagged == [by_id[19], by_id[49]], "the order after each loss"
+    # Both losses need the ring and the FIFO full: 64 + 257 entries ahead of the first waiting order.
+    assert by_id[0] == (1 << cv.RING_LOG2) + cv.PAST_RING
+    reads = {int(args[0], 16): int(args[1], 16) for cmd, args in lines if cmd == "csr_r"}
+    want = {"RING.RING_DROP_ORDERS": 5, "RISK.ORDERS_SENT_HOST": 7, "RISK.RISK_REJECT_LOCATE": 15 + 2 + 1 + 16 + 2,
+            "RISK.RISK_REJECT_RING_FULL": 1, "RISK.RISK_REJECT_KILL": 3, "RISK.RISK_REJECT_TX_OFF": 3}  # fmt: skip
+    for name, n in want.items():
+        assert reads[addr(f"{name}.LO")] == n, name
+    # 7 sent and 4 cancelled took the budget; the gateway also counts the two closed-path rejects (B17).
+    assert reads[addr("RISK.BUDGET")] == cv.BUDGET - 11
+    assert [int(x, 16) for x in dict(lines)["expect_gateway"]] == [13, 7, 0]

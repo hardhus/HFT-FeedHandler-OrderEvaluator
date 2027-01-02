@@ -66,7 +66,7 @@ just gen                  # regenerate the CSR outputs (hft_csr.rdl) and the eve
 just gen-check            # fail if a generated file differs from a fresh `just gen` (part of `just ci`)
 just test                 # the cocotb tests, in parallel, without the long ones
 just test-long            # the long tests only (marker long): minutes each; `just ci` and GitHub run them
-just cosim                # C++ co-simulation: HFT_Core under Verilator (CMake), smoke test against Python vectors
+just cosim                # C++ co-simulation: HFT_Core under Verilator (CMake), two scenarios against Python vectors
 just cpp                  # the C++ tests without a simulator (unit, replay, fuzz, features.hpp); args go to ctest
 just cpp-san              # the same with ASan, UBSan and libstdc++'s assertions, plus the sanitizer test
 just cpp-tsan             # the C++ tests with several threads, with ThreadSanitizer
@@ -111,7 +111,7 @@ Build outputs go to `build/` (the simulator builds to `$HFT_BUILD_DIR` if `.env.
 the WSL disk is much faster than `/mnt/d`, see `.env.example`):
 - `build/sim/<top>_<hash>/` holds one cocotb build per configuration, with one `run_<hash>/` per runtime environment;
 - `build/svtb/` holds SV-testbench builds;
-- `build/cosim/` holds the co-simulation vectors (`smoke.vec`, `replay.vec`) and its CMake build;
+- `build/cosim/` holds the co-simulation vectors (`smoke.vec`, `lost.vec`, `replay.vec`) and its CMake build;
 - `build/cpp/` and `build/cpp-san/` hold the C++ test builds without the simulator, each with its `replay.vec`;
 - `build/cpp-coverage/` holds the C++ tests' coverage build and its report;
 - `build/test-results.xml` is the JUnit report.
@@ -460,9 +460,12 @@ same `hft::Device` interface (`software/include/hft/device.hpp`) a board will im
   same core, a rule fires, the host arms it again and it fires a second time, and a book signal sends a mailbox order;
   the strategies' state at the end must be the host model's. The C++ side only executes and
   compares; it has no golden model of its own. The timestamps the models cannot predict are listed as masked fields and checked for order and range instead.
-  `tb/selftest/test_cosim_vectors.py` checks the generator.
+- The same test runs a second file, `lost.vec`: the host stops reading until the ring, the packer's FIFO and the 16 ring
+  credits are used up, so the core loses host orders' rejects, which the gateway must give as Lost, some at a later
+  order's `ORDER_SENT` and some at its reconcile; a kill and a `tx_en` fall cancel orders queued behind a stalled frame.
+  `tb/selftest/test_cosim_vectors.py` checks the generator of both.
 - `just cosim` writes the vectors into `build/cosim/`, configures `software/` with `HFT_COSIM=ON` (Verilator's
-  CMake package from the pinned OSS CAD Suite, C++23), builds and runs `ctest`: the scenario with two seeds
+  CMake package from the pinned OSS CAD Suite, C++23), builds and runs `ctest`: each scenario with two seeds
   (Verilator's random reset values and the `tready` pattern) and the tests of `just cpp`. Then clang-tidy checks the
   co-simulation files with this build's compile database. It is part of `just ci`, so it runs on x64, arm64 and the Pi.
 

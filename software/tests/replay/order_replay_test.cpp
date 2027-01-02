@@ -37,8 +37,6 @@
 namespace hft {
 namespace {
 
-constexpr uint32_t kAtReconcile = 0xFFFF'FFFF;
-
 std::string slurp(std::string_view name) {
   const std::string path = std::format("{}/{}.vec", HFT_ORDER_VECTORS, name);
   const std::ifstream in(path);
@@ -152,7 +150,7 @@ class Player {
     } else if (verb == "reconcile_end") {
       const auto r = gw().reconcile_end(static_cast<uint32_t>(ring().index()));
       ASSERT_TRUE(r.has_value()) << to_string(r.error());
-      for (const OrderEvent& e : *r) record(kAtReconcile, e);
+      for (const OrderEvent& e : *r) record(hft::vectors::kAtReconcile, e);
     } else if (verb == "snapshot") {
       const auto s = driver_.snapshot();
       ASSERT_TRUE(s.has_value()) << to_string(s.error());

@@ -12,6 +12,9 @@
 
 namespace hft::vectors {
 
+// The ring index of reconcile_end()'s events, which no entry gave.
+inline constexpr uint32_t kAtReconcile = 0xFFFF'FFFF;
+
 // <side> <qty> <price> <locate> <stock> <tif> from word i on (the stock: 8 bytes in hex).
 HostOrder order_at(const std::vector<std::string>& words, std::size_t i);
 
