@@ -70,6 +70,7 @@ just cosim                # C++ co-simulation: HFT_Core under Verilator (CMake),
 just cpp                  # the C++ tests without a simulator (unit, replay, features.hpp); args go to ctest
 just cpp-san              # the same with ASan, UBSan and libstdc++'s assertions, plus the sanitizer test
 just cpp-tsan             # the C++ tests with several threads, with ThreadSanitizer
+just cpp-coverage         # what of the C++ library and the strategies those tests reach (lines, branches, conditions)
 just cpp-latency          # the C++ loop's latency as a distribution; `just pi-latency` on isolated CPUs of a Pi 5
 just test-one reset_sync  # tests matching a name (pytest -k)
 just test-one net_model   # golden-model self-tests only (no simulator, seconds)
@@ -111,6 +112,7 @@ the WSL disk is much faster than `/mnt/d`, see `.env.example`):
 - `build/svtb/` holds SV-testbench builds;
 - `build/cosim/` holds the co-simulation vectors (`smoke.vec`, `replay.vec`) and its CMake build;
 - `build/cpp/` and `build/cpp-san/` hold the C++ test builds without the simulator, each with its `replay.vec`;
+- `build/cpp-coverage/` holds the C++ tests' coverage build and its report;
 - `build/test-results.xml` is the JUnit report.
 
 ### Builds, seeds and reproducing a failure
@@ -357,6 +359,12 @@ the program with its own tool's message. `just ci` runs `cpp-san` and `cpp-tsan`
 14's ThreadSanitizer often does not start with address randomization, and builds without `_FORTIFY_SOURCE`, which hides
 `memcpy` from it on Ubuntu; its own test checks that a race is stopped. The Pi 5's kernel has 47-bit addresses, where it
 cannot start: the recipe says `NOT RUN` and passes, and `just cpp` runs the same tests there without it.
+
+`just cpp-coverage` builds the library, the strategies and the tests in Debug with gcov's counters, runs the tests of
+`just cpp` and reports with gcovr (pinned in `uv.lock`) the lines, branches and conditions (MC/DC) of `lib/`, `apps/` and
+`include/hft/` they reach: `line.txt` and `branch.txt` list the lines that miss something, `condition.txt` has the
+numbers only, and `html/index.html` shows all three in the sources. It is a report to read, not a gate, and not in
+`just ci`. The co-simulation and the real data are not counted.
 
 Every ctest call gives each test at most `CTEST_LIMIT` seconds (300, in the justfile), so a test that hangs fails.
 `bench.latency` has 1800 in the sanitizer build: GitHub's arm64 runners take 9 to 10 minutes for it there.

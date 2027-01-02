@@ -11,6 +11,7 @@ dev = [
     "clang-tidy>=23.1,<24",
     "cocotb>=2,<3",
     "cocotbext-axi>=0.1.28",
+    "gcovr>=8.9,<9",
     "peakrdl-cheader>=1.1.0",
     "peakrdl-cli>=1.5.0",
     "peakrdl-markdown>=1.0.3",

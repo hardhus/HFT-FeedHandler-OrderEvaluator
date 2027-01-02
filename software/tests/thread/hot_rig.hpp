@@ -52,7 +52,7 @@ class HotDevice : public Device {
     }
     if (addr == csr::kResetSeen.addr()) reset_seen_.store(value, std::memory_order_release);
     if (addr == csr::kConsIdx.addr()) cons_.store(value, std::memory_order_release);
-    if (addr == csr::kStatsCtrl.addr()) ++stats_seq_;
+    if (addr == csr::kStatsCtrl.addr()) ++stats_asked_;
     if (addr == csr::kBudgetAdd.addr()) budget_.fetch_add(value);
   }
   uint32_t csr_read32(uint32_t addr) override {
@@ -62,7 +62,11 @@ class HotDevice : public Device {
     if (addr == csr::kVersion.addr()) return kVersionMajor << 16U | kVersionMinor;
     if (addr == csr::kRingStatus.addr()) return ring_status_.load();
     if (addr == csr::kRingDoneIdx.addr()) return done_idx_.load();
-    if (addr == csr::kStatsSeq.addr()) return stats_seq_;
+    if (addr == csr::kStatsSeq.addr()) {
+      if (!stats_held_.load()) stats_seq_ = stats_asked_;
+      return stats_seq_;
+    }
+    if (addr == decltype(csr::kRingBrespErr)::kLo) return bresp_err_.load();
     if (addr == csr::kTxStatus.addr()) return 1;  // cfg_valid
     if (addr == csr::kTxUserref.addr()) return 7;
     return 0;
@@ -79,6 +83,9 @@ class HotDevice : public Device {
 
   void set_ring_status(uint32_t value) { ring_status_ = value; }
   void set_done_idx(uint32_t value) { done_idx_ = value; }
+  void set_bresp_err(uint32_t value) { bresp_err_ = value; }
+  // While held, no snapshot is taken; those asked for are when it is released.
+  void hold_snapshots(bool on) { stats_held_ = on; }
 
   // n more entries, each once the ring has room; false if it never does.
   [[nodiscard]] bool write(uint32_t n, desc::Kind kind = desc::Kind::EOS) {
@@ -121,8 +128,11 @@ class HotDevice : public Device {
   std::atomic<uint32_t> budget_{0};
   std::atomic<uint32_t> ring_status_{0};
   std::atomic<uint32_t> done_idx_{0};
-  uint32_t stats_seq_ = 0;  // the hot thread's
-  uint32_t next_ = 0;       // the test's: the producer index
+  std::atomic<uint32_t> bresp_err_{0};
+  std::atomic<bool> stats_held_{false};
+  uint32_t stats_asked_ = 0;  // the hot thread's, as the next one
+  uint32_t stats_seq_ = 0;
+  uint32_t next_ = 0;  // the test's: the producer index
 };
 
 inline Config config() {

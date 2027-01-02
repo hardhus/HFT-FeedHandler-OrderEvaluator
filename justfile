@@ -312,14 +312,14 @@ cosim:
 [positional-arguments]
 [unix]
 cpp *ARGS:
-    just cpp-tests cpp Release OFF "$@"
+    just cpp-tests cpp Release -DHFT_SANITIZE=OFF "$@"
 
 # The same tests and the sanitizer test, with ASan, UBSan and libstdc++'s assertions (Debug, $HFT_BUILD_DIR/cpp-san);
 # arguments go to ctest
 [positional-arguments]
 [unix]
 cpp-san *ARGS:
-    just cpp-tests cpp-san Debug ON "$@"
+    just cpp-tests cpp-san Debug -DHFT_SANITIZE=ON "$@"
 
 # The tests with several threads (software/tests/thread) with ThreadSanitizer ($HFT_BUILD_DIR/cpp-tsan); arguments go
 # to ctest. setarch -R turns address randomization off: with it on, GCC 14's ThreadSanitizer often does not start
@@ -341,21 +341,41 @@ cpp-tsan *ARGS:
     cmake --build "$out/cmake" -j "$(nproc)" --target hft_thread_tests hft_tsan_tests
     setarch -R ctest --timeout "$CTEST_LIMIT" --test-dir "$out/cmake/tests/thread" --no-tests=error --output-on-failure "$@"
 
-# Build NAME (under $HFT_BUILD_DIR) with build type TYPE and HFT_SANITIZE=SAN, generate the replay vectors, run ctest
+# What of software/lib, apps and include/hft the tests of `just cpp` reach (audit/26 S1): lines, branches and conditions
+# (MC/DC, GCC 14's -fcondition-coverage), counted by gcov, as gcovr reports them: line.txt and branch.txt give
+# each file's numbers and the lines that miss something, condition.txt the numbers only, html/index.html shows all three
+# in the sources. Branches the compiler makes for exceptions are left out; the copies of a template count as one. A
+# report, not a gate, and not in `just ci`; the co-simulation and the real data are not counted
+[script("bash")]
+[unix]
+cpp-coverage:
+    set -euo pipefail
+    out="$HFT_BUILD_DIR/cpp-coverage"; mkdir -p "$out/html"
+    find "$out" -name '*.gcda' -delete  # an earlier run's counts
+    just cpp-tests cpp-coverage Debug -DHFT_COVERAGE=ON -j 2
+    uv run --frozen gcovr -j 4 -r software --object-directory "$out/cmake" "$out/cmake" \
+      -f 'software/(lib|apps|include/hft)/' --exclude-throw-branches --json "$out/coverage.json"
+    for metric in line branch condition; do  # with two metrics in one report gcovr leaves the lines out
+      uv run --frozen gcovr -r software -a "$out/coverage.json" --merge-lines --txt-metric "$metric" --txt "$out/$metric.txt"
+    done
+    uv run --frozen gcovr -r software -a "$out/coverage.json" --merge-lines --html-details "$out/html/index.html" --txt-summary
+    echo "cpp-coverage: $out/{line,branch,condition}.txt and html/index.html"
+
+# Build NAME (under $HFT_BUILD_DIR) with build type TYPE and the CMake option TOOL, generate the replay vectors, run ctest
 [private]
 [positional-arguments]
 [script("bash")]
 [unix]
-cpp-tests NAME TYPE SAN *CTEST:
+cpp-tests NAME TYPE TOOL *CTEST:
     set -euo pipefail
-    out="$HFT_BUILD_DIR/$1"; type=$2; san=$3; shift 3
+    out="$HFT_BUILD_DIR/$1"; type=$2; tool=$3; shift 3
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/replay_vectors.py "$out/replay.vec"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/driver_vectors.py "$out/driver"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/ring_vectors.py "$out/ring.vec"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/order_vectors.py "$out/order.vec"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/book_vectors.py "$out/book.vec"
     PYTHONPATH=firmware/tb uv run --frozen python firmware/tb/common/loop_vectors.py "$out/loop"
-    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE="$type" -DHFT_SANITIZE="$san" \
+    cmake -S software -B "$out/cmake" -DCMAKE_BUILD_TYPE="$type" "$tool" \
       -DHFT_REPLAY_VECTORS="$out/replay.vec" -DHFT_DRIVER_VECTORS="$out/driver" -DHFT_RING_VECTORS="$out/ring.vec" -DHFT_ORDER_VECTORS="$out/order.vec" -DHFT_BOOK_VECTORS="$out/book.vec" -DHFT_LOOP_VECTORS="$out/loop"
     cmake --build "$out/cmake" -j "$(nproc)"
     ctest --timeout "$CTEST_LIMIT" --test-dir "$out/cmake" --output-on-failure "$@"
@@ -585,6 +605,11 @@ cpp *ARGS:
 cpp-san *ARGS:
     {{ wsl_run }}
     Invoke-Wsl just cpp-san @args; exit $LASTEXITCODE
+
+# The C++ tests' coverage report in WSL
+[windows]
+cpp-coverage:
+    wsl -d {{ distro }} --cd "{{ root }}" -- bash -lc "just cpp-coverage"
 
 # The tests with several threads with ThreadSanitizer, in WSL
 [windows]

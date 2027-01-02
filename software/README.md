@@ -289,6 +289,7 @@ reference. The recipes write the files before each run, so they never go stale.
 | `just cpp` | Unit, replay, features and no-exceptions tests (Release, `$HFT_BUILD_DIR/cpp`); arguments go to ctest, e.g. `just cpp -R Driver` |
 | `just cpp-san` | The same plus the sanitizer test, with ASan, UBSan (no recovery) and `_GLIBCXX_ASSERTIONS` on every target (Debug, `$HFT_BUILD_DIR/cpp-san`) |
 | `just cpp-tsan` | The tests with several threads under ThreadSanitizer (`$HFT_BUILD_DIR/cpp-tsan`). It cannot start on the Pi 5's kernel: the recipe says `NOT RUN` and passes there, and `just cpp` runs the same tests without it |
+| `just cpp-coverage` | The tests of `just cpp` with gcov's counters, and gcovr's report of the lines, branches and conditions they reach (Debug, `$HFT_BUILD_DIR/cpp-coverage`); not a gate |
 | `just cosim` | `HFT_COSIM=ON`: every test above and the smoke test on two seeds; clang-tidy on the co-simulation files (`$HFT_BUILD_DIR/cosim`) |
 | `just bench` | The benchmarks in Release (`$HFT_BUILD_DIR/bench`), the results also in `results.json`; fails if a benchmark's own check failed. Arguments go to the benchmark, e.g. `just bench --benchmark_filter=PollEmpty` or `--benchmark_filter=BM_Loop` |
 | `just cpp-latency` | The latency program in Release, the numbers also in `$HFT_BUILD_DIR/bench/latency.json`; arguments go to it, e.g. `just cpp-latency --cpu 3 --writer-cpu 2` |

@@ -77,6 +77,23 @@ TEST(HotThread, TakesTheEntriesAndTheCommands) {
   EXPECT_FALSE(rig->hot.reply().has_value()) << "one reply per command";
 }
 
+// A snapshot the core does not take in time: the error and no numbers, and the next one is good.
+TEST(HotThread, ASnapshotThatFailsGivesItsErrorAndNoNumbers) {
+  const auto rig = std::make_unique<Rig<>>();
+  ASSERT_TRUE(rig->hot.start().has_value());
+  rig->dev.hold_snapshots(true);
+  const HotReply failed = rig->ask(HotCommand::kSnapshot);
+  EXPECT_EQ(failed.command, HotCommand::kSnapshot);
+  EXPECT_EQ(failed.error,
+            (Error{.code = Error::Code::kTimeout, .addr = csr::kStatsSeq.addr(), .value = 0}));
+  EXPECT_FALSE(failed.snapshot.has_value());
+  rig->dev.hold_snapshots(false);
+  const HotReply next = rig->ask(HotCommand::kSnapshot);
+  EXPECT_EQ(next.error, std::nullopt);
+  EXPECT_EQ(next.snapshot.value_or(Snapshot{}).seq, 2U) << "after the late one";
+  EXPECT_EQ(rig->hot.error(), std::nullopt) << "not permanent";
+}
+
 TEST(HotThread, AnswersInOrderAndTakesNoMoreThanItCanAnswer) {
   const auto rig = std::make_unique<Rig<>>();
   for (uint32_t i = 0; i < HotThread::kCommands; ++i) {
@@ -250,6 +267,25 @@ TEST(HotThread, AReconcileEndsWhenTheRingIsReadToItsIndex) {
   EXPECT_EQ(done.error, std::nullopt);
   EXPECT_EQ(rig->ask(HotCommand::kResume).error, std::nullopt);
   EXPECT_EQ(rig->dev.kill(), 0U);
+}
+
+// Refused at its beginning: one answer, and nothing is under way after it.
+TEST(HotThread, AReconcileThatCannotBeginIsNotUnderWay) {
+  const auto rig = std::make_unique<Rig<>>();
+  ASSERT_TRUE(rig->hot.start().has_value());
+  rig->dev.set_bresp_err(2);
+  const HotReply refused = rig->ask(HotCommand::kReconcile);
+  EXPECT_EQ(refused.command, HotCommand::kReconcile);
+  EXPECT_EQ(refused.error, (Error{.code = Error::Code::kRingWriteError,
+                                  .addr = decltype(csr::kRingBrespErr)::kLo,
+                                  .value = 2}));
+  EXPECT_EQ(rig->dev.kill(), 1U);
+  ASSERT_TRUE(rig->dev.write(3));
+  EXPECT_EQ(rig->ask(HotCommand::kResume).error, std::nullopt) << "nothing to catch up with";
+  rig->dev.set_bresp_err(0);
+  EXPECT_EQ(rig->ask(HotCommand::kReconcile).error, std::nullopt);
+  rig->hot.finish();
+  EXPECT_FALSE(rig->hot.reply().has_value()) << "one reply per command";
 }
 
 TEST(HotThread, AnotherReconcileOrAResetEndsAReconcile) {

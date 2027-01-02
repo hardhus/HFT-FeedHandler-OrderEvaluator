@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -23,6 +24,7 @@
 #include "hft/itch.hpp"
 #include "hft/order_gateway.hpp"
 #include "imbalance.hpp"
+#include "log_record.hpp"
 #include "mock_device.hpp"
 #include "run_state.hpp"
 #include "threshold_taker.hpp"
@@ -123,6 +125,28 @@ class LoopReload : public testing::Test {
 
 constexpr Runs kRunning{Run::kRunning, Run::kRunning};
 constexpr Runs kPaused{Run::kPaused, Run::kPaused};
+
+// A taker whose rule the core refused must not trade: start() tells, and the log too.
+TEST_F(LoopReload, StartTellsThatTheCoreRefusedARule) {
+  const auto log = std::make_unique<LogQueue>();
+  Loop logged = must(Loop::create(driver_, ring_, gateway_, book_, symbols_, log.get()));
+  constexpr unsigned kSlot = 3;  // the taker's
+  EXPECT_CALL(dev_, csr_read32(csr::kRuleStatus.addr()))
+      .WillOnce(Return(csr::RuleStatusError::put(1U << kSlot)));
+  const auto started = logged.start();
+  const Error refused{
+      .code = Error::Code::kRuleRefused, .addr = csr::kRuleStatus.addr(), .value = kSlot};
+  ASSERT_FALSE(started.has_value());
+  EXPECT_EQ(started.error(), refused);
+  LogRecord r;
+  ASSERT_TRUE(log->pop(r));
+  EXPECT_EQ(r.kind, LogKind::kCommand);
+  ASSERT_TRUE(log->pop(r));
+  EXPECT_EQ(r.kind, LogKind::kFailed);
+  EXPECT_EQ(r.command, LogCommand::kStart);
+  EXPECT_EQ((Error{.code = r.code, .addr = r.addr, .value = r.value}), refused);
+  EXPECT_FALSE(log->pop(r));
+}
 
 TEST_F(LoopReload, OpensThePathAgainAfterAReset) {
   ASSERT_TRUE(loop_.start().has_value());
